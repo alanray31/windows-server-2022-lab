@@ -1,78 +1,65 @@
 <powershell>
-$ErrorActionPreference = "Stop"
-$LogPath = "C:\TerraformBootstrap-Member.log"
-Start-Transcript -Path $LogPath -Append
+# Renames the server to MEMBER01 and joins it to the domain. This runs at every start
+# until the server has joined.
+$ErrorActionPreference = 'Stop'
+$Root = 'C:\Lab'
+$Done = Join-Path $Root 'setup-complete.txt'
+New-Item -ItemType Directory -Path $Root -Force | Out-Null
+
+if (Test-Path $Done) { exit 0 }
+
+function Get-LabPassword([string]$Name) {
+    $Value = (Get-SSMParameter -Name "${parameter_prefix}/$Name" -WithDecryption $true -Region '${region}').Value
+    ConvertTo-SecureString $Value -AsPlainText -Force
+}
+
+# Do not write to this log directly. Windows keeps it open during the transcript.
+Start-Transcript -Path (Join-Path $Root 'setup.log') -Append | Out-Null
+$Restart = $false
 
 try {
-    $DomainName = "${domain_name}"
-    $NetbiosName = "${netbios_name}"
-    $DomainControllerIp = "${domain_controller_ip}"
-
-    $AdminPasswordText = [System.Text.Encoding]::UTF8.GetString(
-        [System.Convert]::FromBase64String("${local_admin_password_b64}")
-    )
-    $AdminPassword = ConvertTo-SecureString $AdminPasswordText -AsPlainText -Force
-
-    Set-LocalUser -Name "Administrator" -Password $AdminPassword
-
-    $Adapter = Get-NetAdapter |
-        Where-Object { $_.Status -eq "Up" } |
-        Select-Object -First 1
-
-    if ($null -eq $Adapter) {
-        throw "No active network adapter was found."
+    if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
+        Set-Content -Path $Done -Value (Get-Date -Format o)
+        Write-Output 'MEMBER01 setup is complete.'
     }
+    else {
+        # Get the passwords before changing DNS, in case DC01 is not ready.
+        $AdminPassword = Get-LabPassword 'member-admin'
+        $JoinPassword = Get-LabPassword 'domain-join'
+        Set-LocalUser -Name 'Administrator' -Password $AdminPassword
 
-    Set-DnsClientServerAddress `
-        -InterfaceIndex $Adapter.ifIndex `
-        -ServerAddresses $DomainControllerIp
+        $Adapter = Get-NetAdapter | Where-Object Status -EQ 'Up' | Select-Object -First 1
+        if (-not $Adapter) { throw 'No active network adapter was found.' }
 
-    $Ready = $false
+        $Credential = [System.Management.Automation.PSCredential]::new('${netbios_name}\labjoin', $JoinPassword)
+        $Joined = $false
 
-    for ($Attempt = 1; $Attempt -le 60; $Attempt++) {
-        $PortReady = Test-NetConnection `
-            -ComputerName $DomainControllerIp `
-            -Port 389 `
-            -InformationLevel Quiet `
-            -WarningAction SilentlyContinue
-
-        if ($PortReady) {
+        # DC01 restarts twice during setup, so keep trying for about 45 minutes.
+        for ($Attempt = 1; $Attempt -le 90 -and -not $Joined; $Attempt++) {
             try {
-                Resolve-DnsName `
-                    -Name $DomainName `
-                    -Server $DomainControllerIp `
-                    -ErrorAction Stop | Out-Null
-
-                $Ready = $true
-                break
+                Resolve-DnsName -Name '_ldap._tcp.dc._msdcs.${domain_name}' -Type SRV -Server '${domain_controller_ip}' -DnsOnly | Out-Null
+                Set-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex -ServerAddresses '${domain_controller_ip}'
+                Add-Computer -DomainName '${domain_name}' -NewName 'MEMBER01' -Credential $Credential -Force
+                $Joined = $true
             }
             catch {
+                Write-Output ('Attempt {0}: the domain is not ready. {1}' -f $Attempt, $_.Exception.Message)
                 Start-Sleep -Seconds 30
             }
         }
-        else {
-            Start-Sleep -Seconds 30
-        }
+        if (-not $Joined) { throw 'MEMBER01 could not join the domain.' }
+        $Restart = $true
     }
-
-    if (-not $Ready) {
-        throw "Domain controller did not become ready within 30 minutes."
-    }
-
-    $Credential = New-Object System.Management.Automation.PSCredential(
-        "$NetbiosName\Administrator",
-        $AdminPassword
-    )
-
-    Add-Computer `
-        -DomainName $DomainName `
-        -Credential $Credential `
-        -Force `
-        -Restart
 }
 catch {
-    $_ | Out-File -FilePath $LogPath -Append -Encoding utf8
-    Stop-Transcript
+    Write-Output "Setup failed. It will try again at the next start. $_"
     throw
 }
+finally {
+    Stop-Transcript | Out-Null
+}
+
+if ($Restart) { Restart-Computer -Force }
 </powershell>
+<persist>true</persist>
+<runAsLocalSystem>true</runAsLocalSystem>
