@@ -1,0 +1,185 @@
+# A public PHP site on its own IIS server. It is not in the domain, cannot reach the domain
+# servers, and cannot read any lab passwords. Visitors use CloudFront's HTTPS address.
+locals {
+  site = var.create_public_site ? { web = true } : {}
+
+  # From https://windows.php.net/downloads/releases/releases.json. Update both values together.
+  php_version = "8.5.13"
+  php_sha256  = "4ae6c72bc0ca4f6b8f3e9b107874bae0135699f3aabe6c26a1f6103d040eea97"
+
+  site_files = {
+    for name in ["public/index.php", "public/style.css", "public/web.config", "app/lib.php", "app/moderate.php"] :
+    "C:\\LabSite\\${replace(name, "/", "\\")}" => base64gzip(file("${path.module}/site/${name}"))
+  }
+
+  web_user_data = templatefile("${path.module}/web-bootstrap.ps1.tftpl", {
+    files      = local.site_files
+    php_sha256 = local.php_sha256
+    php_url    = "https://windows.php.net/downloads/releases/archives/php-${local.php_version}-nts-Win32-vs17-x64.zip"
+  })
+}
+
+data "aws_ec2_managed_prefix_list" "cloudfront" {
+  for_each = local.site
+  name     = "com.amazonaws.global.cloudfront.origin-facing"
+}
+
+data "aws_cloudfront_cache_policy" "none" {
+  for_each = local.site
+  name     = "Managed-CachingDisabled"
+}
+
+# This includes CloudFront-Viewer-Address, which the site uses to limit posts.
+data "aws_cloudfront_origin_request_policy" "visitor" {
+  for_each = local.site
+  name     = "Managed-AllViewerAndCloudFrontHeaders-2022-06"
+}
+
+data "aws_cloudfront_response_headers_policy" "security" {
+  for_each = local.site
+  name     = "Managed-SecurityHeadersPolicy"
+}
+
+resource "aws_security_group" "web" {
+  for_each = local.site
+
+  name        = "${var.name_prefix}-web"
+  description = "Public site. Only CloudFront can connect."
+  vpc_id      = aws_vpc.lab.id
+
+  ingress {
+    description     = "HTTP from CloudFront"
+    protocol        = "tcp"
+    from_port       = 80
+    to_port         = 80
+    prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront[each.key].id]
+  }
+
+  egress {
+    description = "Outbound access for setup, Windows updates and Systems Manager"
+    protocol    = "-1"
+    from_port   = 0
+    to_port     = 0
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${var.name_prefix}-web-sg"
+  }
+}
+
+resource "aws_instance" "web" {
+  for_each = local.site
+
+  ami                    = nonsensitive(data.aws_ssm_parameter.windows["Full"].value)
+  instance_type          = var.web_server_instance_type
+  subnet_id              = aws_subnet.public.id
+  vpc_security_group_ids = [aws_security_group.web[each.key].id]
+  iam_instance_profile   = aws_iam_instance_profile.server["web"].name
+
+  # Setup needs internet access before the fixed address is attached.
+  associate_public_ip_address = true
+
+  user_data = local.web_user_data
+
+  root_block_device {
+    volume_size           = 50
+    volume_type           = "gp3"
+    encrypted             = true
+    delete_on_termination = true
+  }
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  tags = {
+    Name = "${var.name_prefix}-web01"
+    Role = "PublicWebsite"
+  }
+
+  lifecycle {
+    ignore_changes = [ami, associate_public_ip_address]
+
+    precondition {
+      condition     = length(local.web_user_data) < 16384
+      error_message = "The web server's startup script must be under 16 KB. Make the site files smaller."
+    }
+  }
+
+  depends_on = [
+    aws_iam_role_policy.server,
+    aws_route_table_association.public,
+  ]
+}
+
+# A fixed address, so CloudFront can still reach the server after it stops and starts.
+resource "aws_eip" "web" {
+  for_each = local.site
+
+  domain   = "vpc"
+  instance = aws_instance.web[each.key].id
+
+  tags = {
+    Name = "${var.name_prefix}-web-ip"
+  }
+
+  depends_on = [aws_internet_gateway.lab]
+}
+
+resource "aws_cloudfront_distribution" "site" {
+  for_each = local.site
+
+  comment         = "${var.name_prefix} student site"
+  enabled         = true
+  http_version    = "http2and3"
+  is_ipv6_enabled = true
+  price_class     = "PriceClass_100"
+
+  origin {
+    origin_id   = "iis"
+    domain_name = aws_eip.web[each.key].public_dns
+
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "http-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
+  }
+
+  # Nothing is cached because pages include votes and security tokens. CloudFront accepts
+  # POST only when every method is allowed. IIS blocks the methods the site does not use.
+  default_cache_behavior {
+    target_origin_id           = "iis"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods             = ["GET", "HEAD"]
+    compress                   = true
+    cache_policy_id            = data.aws_cloudfront_cache_policy.none[each.key].id
+    origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.visitor[each.key].id
+    response_headers_policy_id = data.aws_cloudfront_response_headers_policy.security[each.key].id
+  }
+
+  restrictions {
+    geo_restriction {
+      restriction_type = "none"
+    }
+  }
+
+  viewer_certificate {
+    cloudfront_default_certificate = true
+  }
+}
+
+output "site_url" {
+  description = "Public site address, or null if the site is turned off. It stops working when the lab is destroyed."
+  value       = one([for d in aws_cloudfront_distribution.site : "https://${d.domain_name}"])
+}
+
+output "connect_to_web" {
+  description = "Open PowerShell on the web server to review messages."
+  value       = one([for i in aws_instance.web : "aws ssm start-session --region ${var.aws_region} --target ${i.id}"])
+}

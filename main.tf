@@ -116,6 +116,7 @@ resource "aws_ec2_instance_state" "server" {
   for_each = merge(
     { dc = aws_instance.dc.id },
     { for i in aws_instance.member : "member" => i.id },
+    { for name, i in aws_instance.web : name => i.id },
   )
 
   instance_id = each.value

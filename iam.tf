@@ -6,10 +6,14 @@ locals {
   parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.parameter_prefix}"
 
   # Each server can read only the passwords listed for it.
-  server_passwords = {
-    dc     = ["domain-admin", "dsrm", "domain-join"]
-    member = ["member-admin", "domain-join"]
-  }
+  # The public web server cannot read any.
+  server_passwords = merge(
+    {
+      dc     = ["domain-admin", "dsrm", "domain-join"]
+      member = ["member-admin", "domain-join"]
+    },
+    { for name, _ in local.site : name => [] },
+  )
 }
 
 resource "aws_iam_role" "server" {
@@ -37,7 +41,7 @@ resource "aws_iam_role_policy" "server" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid    = "SessionManager"
         Effect = "Allow"
@@ -50,13 +54,14 @@ resource "aws_iam_role_policy" "server" {
         ]
         Resource = "*" # These actions do not support specific resources.
       },
+      ], length(each.value) == 0 ? [] : [
       {
         Sid      = "OwnPasswords"
         Effect   = "Allow"
         Action   = "ssm:GetParameter"
         Resource = [for name in each.value : "${local.parameter_arn}/${name}"]
       },
-    ]
+    ])
   })
 }
 

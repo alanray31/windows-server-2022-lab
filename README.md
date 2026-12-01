@@ -1,7 +1,8 @@
 # Windows Server 2022 Lab
 
 A Terraform lab on AWS for studying Windows Server 2022. It creates an Active Directory domain with a
-domain controller (DC01) and a member server (MEMBER01). It also has practice scripts for topics in
+domain controller (DC01) and a member server (MEMBER01), plus a public PHP site on a separate IIS server
+(WEB01). It also has practice scripts for topics in
 uCertify's *Mastering Windows Server 2022*.
 
 > **This costs money.** AWS charges for running Windows servers, disks, and public IP addresses. Check
@@ -17,8 +18,10 @@ contains no uCertify lessons, labs, or answers. It does not show that any course
 |---|---|
 | Terraform formatting, validation, and tests with a mock AWS provider | Run by [GitHub Actions](../../actions/workflows/checks.yml) |
 | PowerShell syntax and code checks | Run by GitHub Actions |
+| PHP site tests, using a real database and local web server | Run by GitHub Actions on Linux |
+| Build and destroy command tests, using fake AWS and Terraform commands | Run by GitHub Actions |
 | Secret and security scans | Run by GitHub Actions; accepted findings are explained in `.trivyignore` |
-| Read-only Terraform plan in AWS | Passed on 2026-12-01: 21 resources to add. Nothing was created |
+| Read-only Terraform plan in AWS | v1.0.0 passed on 2026-12-01. Not yet run with the PHP site |
 | **This version deployed on real servers** | **Not yet** |
 
 ## Design
@@ -35,9 +38,13 @@ flowchart LR
   member -->|"outbound HTTPS"| ssm
   params[("Encrypted passwords")] -.->|"only its own"| dc
   params -.->|"only its own"| member
+  visitors["Visitors"] -->|HTTPS| cf["CloudFront"]
+  cf -->|"HTTP, from CloudFront addresses only"| web["WEB01<br/>IIS, PHP and SQLite<br/>not in the domain"]
 ```
 
-- **No open ports:** inbound internet traffic is blocked by default. Direct RDP can be allowed from only
+- **Separate public site:** WEB01 is not in the domain, has its own firewall rules, and cannot read any lab
+  passwords. Only CloudFront addresses can connect, and visitors must use HTTPS.
+- **No open ports on the domain servers:** inbound internet traffic is blocked by default. Direct RDP can be allowed from only
   one address. The servers have public IP addresses for outbound access, which avoids the cost of a NAT
   gateway.
 - **Protected passwords:** Terraform creates them and sends them to encrypted Parameter Store values. They
@@ -58,8 +65,10 @@ flowchart LR
 | `iam.tf`, `passwords.tf` | Server permissions and encrypted passwords |
 | `main.tf` | Servers and whether they are running |
 | `dc-bootstrap.ps1.tftpl`, `member-bootstrap.ps1.tftpl` | Automatic server setup |
+| `web.tf`, `web-bootstrap.ps1.tftpl`, `site/` | Public site: AWS resources, setup, and PHP code |
+| `scripts/lab.sh` | Plan, build, check, and destroy commands |
 | `labs/` | Practice scripts |
-| `tests/` | Terraform tests that need no AWS account |
+| `tests/` | Terraform, PHP site, and script tests that need no AWS account |
 | `docs/evidence-checklist.md` | Blank checklist for your own work |
 
 ## Review without AWS
@@ -73,26 +82,34 @@ cd windows-server-2022-lab
 terraform init -backend=false
 terraform validate
 terraform test
+python3 -m unittest discover -s tests   # Runs the site tests if PHP with SQLite is installed
 ```
 
 ## Build the lab
 
-You also need the AWS CLI, the
+Use macOS, Linux, or WSL. You also need `curl`, the AWS CLI, the
 [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html),
 an RDP app, and permission to create these resources. Use temporary sign-in credentials, not long-term
 access keys.
 
 1. Optional: copy `terraform.tfvars.example` to `terraform.tfvars` and change the settings. Do not add
    passwords.
-2. Review the plan, then apply that exact plan:
+2. Review the plan. This creates nothing:
 
    ```sh
-   terraform init
-   terraform plan -out=lab.tfplan
-   terraform apply lab.tfplan
+   scripts/lab.sh plan
    ```
 
-3. Allow up to an hour for setup. DC01 restarts twice, then MEMBER01 joins the domain and restarts.
+3. Build the lab. Review the plan again, then type `build`. **AWS charges start now:**
+
+   ```sh
+   scripts/lab.sh build
+   ```
+
+   It waits for the PHP site, then shows its address. To see the address again, run
+   `terraform output -raw site_url`.
+
+4. Allow up to an hour for the domain servers. DC01 restarts twice, then MEMBER01 joins the domain and restarts.
 
 Terraform state stays on your computer, and Git ignores it. Keep it until you delete the lab, because
 Terraform needs it for cleanup.
@@ -114,6 +131,36 @@ Terraform needs it for cleanup.
 
 Server Core has no desktop, so signing in opens a command window. If setup fails, read
 `C:\Lab\setup.log`. To try again, restart the server.
+
+## Public PHP site
+
+Anyone with the link can vote in a poll or sign the guestbook. The site uses PHP and SQLite on IIS. **Messages
+stay hidden until you approve them.** There is no admin page. To review them:
+
+1. Run `terraform output -raw connect_to_web`, then run the command it shows.
+2. In that PowerShell window:
+
+   ```powershell
+   C:\PHP\php.exe C:\LabSite\app\moderate.php list
+   C:\PHP\php.exe C:\LabSite\app\moderate.php approve 1
+   C:\PHP\php.exe C:\LabSite\app\moderate.php reject 1
+   ```
+
+How the site is protected:
+
+- **Entries:** database queries use parameters, and everything visitors enter is escaped. Forms need a
+  signed token. The site limits entries by visitor and overall.
+- **Privacy:** one secure cookie is used for voting and form security. The database stores a keyed code that
+  changes each day, not the visitor's IP address. Visitors are told not to include private information.
+- **Server:** PHP can change only its data folder, cannot make outbound connections, and does not accept file
+  uploads. Setup checks PHP's official SHA-256 checksum and the Microsoft runtime's signature.
+- **Limits:** people can clear cookies to vote again. CloudFront connects to WEB01 over HTTP, so never add
+  logins, payments, or private data. Other CloudFront customers could also reach WEB01 if they knew its
+  address, which could get around the visitor limit. The site-wide limit would still apply.
+
+Turn the site off with `create_public_site = false` before building. On an existing lab, that setting
+deletes WEB01, along with its votes and messages. Changing files in `site/` does not update a running
+server; rebuild WEB01 to use the new files.
 
 ## Run the exercises
 
@@ -160,14 +207,20 @@ Chapter names come from uCertify's
 
 ## Save money and clean up
 
-- **Pause:** after setup finishes, set `power_state = "stopped"`, then plan and apply again. Disks still cost
-  money. Start DC01 before MEMBER01.
-- **Delete everything:** this permanently erases the lab. Save your evidence first. Run the command in this
-  folder, read the list, and type `yes` only if everything on it belongs to this lab:
+- **Check:** run `scripts/lab.sh status`.
+- **Pause:** after setup finishes, set `power_state = "stopped"`, then run `scripts/lab.sh build` and stop it
+  with Ctrl+C when it starts waiting for the site. The site goes offline. Disks and WEB01's fixed IP address
+  still cost money. Start DC01 before MEMBER01.
+- **Delete everything:** this permanently erases the domain, votes, and messages, and the site's address stops
+  working. Save your evidence first. Run this in the same folder you built the lab from, read the list, and type
+  `destroy` only if everything on it belongs to this lab:
 
   ```sh
-  terraform destroy
+  scripts/lab.sh destroy
   ```
+
+  It deletes only what is in this folder's Terraform state. It then checks this AWS region for leftover lab
+  servers, networks, and fixed IP addresses. CloudFront can take several minutes to delete.
 
 - Afterward, look in the AWS console for anything left behind, and check Billing over the next day or two.
 

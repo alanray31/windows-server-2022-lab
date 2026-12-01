@@ -9,6 +9,8 @@ netbios_name = "CORP"
 create_member_server  = true
 member_server_edition = "Full" # Use "Core" for the Server Core exercises.
 
+create_public_site = true # Use false to leave out the PHP site.
+
 # Set this to "stopped" when you are not using the lab. Wait until setup finishes first.
 power_state = "running"
 

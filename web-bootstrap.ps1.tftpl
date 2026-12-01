@@ -1,0 +1,118 @@
+<powershell>
+# Sets up the public PHP site on IIS. This runs at every start until setup finishes.
+# The server is not in the domain, and setup uses no passwords.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$Root = 'C:\Lab'
+$Site = 'C:\LabSite'
+$Php = 'C:\PHP'
+$Done = Join-Path $Root 'setup-complete.txt'
+New-Item -ItemType Directory -Path $Root -Force | Out-Null
+
+if (Test-Path $Done) { exit 0 }
+
+function Save-LabFile([string]$Path, [string]$Data) {
+    New-Item -ItemType Directory -Path (Split-Path $Path) -Force | Out-Null
+    $Source = [IO.MemoryStream]::new([Convert]::FromBase64String($Data))
+    $Gzip = [IO.Compression.GZipStream]::new($Source, [IO.Compression.CompressionMode]::Decompress)
+    $Target = [IO.File]::Create($Path)
+    try { $Gzip.CopyTo($Target) }
+    finally { $Target.Dispose(); $Gzip.Dispose() }
+}
+
+Start-Transcript -Path (Join-Path $Root 'setup.log') -Append | Out-Null
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Install-WindowsFeature Web-Server, Web-CGI, Web-Mgmt-Console | Out-Null
+
+    # PHP needs this Microsoft runtime. Check its signature before running it.
+    $Runtime = Join-Path $Root 'vc_redist.x64.exe'
+    Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $Runtime -UseBasicParsing
+    $Signature = Get-AuthenticodeSignature $Runtime
+    if ($Signature.Status -ne 'Valid' -or $Signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        throw 'The Visual C++ runtime signature is not valid.'
+    }
+    $Install = Start-Process $Runtime -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+    if ($Install.ExitCode -notin 0, 1638, 3010) { throw "The runtime installer returned $($Install.ExitCode)." }
+
+    # Check PHP's official SHA-256 checksum before unpacking it.
+    if (-not (Test-Path "$Php\php-cgi.exe")) {
+        $Zip = Join-Path $Root 'php.zip'
+        Invoke-WebRequest '${php_url}' -OutFile $Zip -UseBasicParsing
+        if ((Get-FileHash $Zip -Algorithm SHA256).Hash -ne '${php_sha256}') { throw 'The PHP checksum does not match.' }
+        Expand-Archive $Zip -DestinationPath $Php -Force
+    }
+
+    $Settings = @'
+
+; Lab settings. They replace the same settings above.
+cgi.force_redirect = 0
+fastcgi.impersonate = 0
+extension_dir = "C:\PHP\ext"
+extension = mbstring
+extension = pdo_sqlite
+open_basedir = "C:\LabSite"
+expose_php = Off
+display_errors = Off
+log_errors = On
+error_log = "C:\LabSite\data\php-errors.log"
+file_uploads = Off
+allow_url_fopen = Off
+post_max_size = 16K
+memory_limit = 64M
+max_execution_time = 10
+disable_functions = exec,passthru,shell_exec,system,proc_open,popen
+'@
+    (Get-Content "$Php\php.ini-production" -Raw) + $Settings | Set-Content "$Php\php.ini" -Encoding ascii
+
+%{ for path, data in files ~}
+    Save-LabFile '${path}' '${data}'
+%{ endfor ~}
+    New-Item -ItemType Directory -Path "$Site\data" -Force | Out-Null
+
+    Import-Module WebAdministration
+    if (-not (Test-Path 'IIS:\AppPools\LabSite')) { New-WebAppPool -Name 'LabSite' | Out-Null }
+    Set-ItemProperty 'IIS:\AppPools\LabSite' -Name managedRuntimeVersion -Value ''
+    Set-ItemProperty 'IIS:\Sites\Default Web Site' -Name applicationPool -Value 'LabSite'
+    Set-ItemProperty 'IIS:\Sites\Default Web Site' -Name physicalPath -Value "$Site\public"
+
+    # The site can read its own files, but can change only its data folder.
+    icacls.exe $Site /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 'IIS AppPool\LabSite:(OI)(CI)RX' 'IUSR:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set the site permissions.' }
+    icacls.exe "$Site\data" /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 'IIS AppPool\LabSite:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set the data permissions.' }
+
+    $Cgi = "$Php\php-cgi.exe"
+    $Server = 'MACHINE/WEBROOT/APPHOST'
+    if (-not (Get-WebConfiguration "/system.webServer/fastCgi/application[@fullPath='$Cgi']" -PSPath $Server)) {
+        Add-WebConfiguration '/system.webServer/fastCgi' -PSPath $Server -Value @{ fullPath = $Cgi; maxInstances = 4 }
+    }
+    if (-not (Get-WebHandler -Name 'LabPHP' -PSPath $Server)) {
+        New-WebHandler -Name 'LabPHP' -Path '*.php' -Verb 'GET,HEAD,POST' -Modules FastCgiModule `
+            -ScriptProcessor $Cgi -ResourceType File -PSPath $Server
+    }
+
+    # PHP needs no outbound access. This also keeps it away from the server's AWS credentials.
+    if (-not (Get-NetFirewallRule -Name 'LabBlockPhp' -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule -Name 'LabBlockPhp' -DisplayName 'Block outbound PHP' -Direction Outbound `
+            -Program $Cgi -Action Block | Out-Null
+    }
+
+    Restart-Service W3SVC
+    $Page = Invoke-WebRequest 'http://localhost/?health=1' -UseBasicParsing -TimeoutSec 60
+    if ($Page.Content -ne 'ok') { throw 'The site did not pass its health check.' }
+
+    Set-Content -Path $Done -Value (Get-Date -Format o)
+    Write-Output 'Site setup is complete.'
+}
+catch {
+    Write-Output "Setup failed. It will try again at the next start. $_"
+    throw
+}
+finally {
+    Stop-Transcript | Out-Null
+}
+</powershell>
+<persist>true</persist>
+<runAsLocalSystem>true</runAsLocalSystem>
