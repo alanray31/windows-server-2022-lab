@@ -1,12 +1,17 @@
-aws_region = "us-east-1"
+# Every setting is optional. To change one, copy this file to terraform.tfvars.
+# Git ignores terraform.tfvars. Never put a password in this file; Terraform creates them.
 
-# Set this to your current public IPv4 address with /32.
-# Example format only: "203.0.113.25/32"
-admin_cidr = "REPLACE_WITH_YOUR_PUBLIC_IP/32"
-
+aws_region   = "us-east-1"
+name_prefix  = "ucertify-ws22"
 domain_name  = "corp.example"
 netbios_name = "CORP"
 
-# Replace these. Do not commit real passwords or terraform.tfvars.
-local_admin_password = "Replace-This-With-A-Unique-Password-1!"
-dsrm_password        = "Replace-This-With-A-Different-Password-2!"
+create_member_server  = true
+member_server_edition = "Full" # Use "Core" for the Server Core exercises.
+
+# Set this to "stopped" when you are not using the lab. Wait until setup finishes first.
+power_state = "running"
+
+# Leave this out to use Session Manager, which needs no open ports.
+# To use RDP directly, allow only your own public address:
+# admin_cidr = "203.0.113.25/32"

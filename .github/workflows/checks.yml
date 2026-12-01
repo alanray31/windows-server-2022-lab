@@ -1,0 +1,37 @@
+name: Checks
+
+# No AWS access. These checks never create anything.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install verified tools
+        run: scripts/install-ci-tools.sh
+      - name: Check Terraform formatting and configuration
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+      - name: Run Terraform tests with a mock AWS provider
+        run: terraform test
+      - name: Check PowerShell scripts
+        shell: pwsh
+        run: ./scripts/check-powershell.ps1
+      - name: Lint workflows and shell scripts
+        run: |
+          actionlint
+          shellcheck scripts/*.sh
+      - name: Scan for secrets and misconfigurations
+        run: trivy fs --scanners secret,misconfig --severity MEDIUM,HIGH,CRITICAL --exit-code 1 --skip-dirs .terraform .
