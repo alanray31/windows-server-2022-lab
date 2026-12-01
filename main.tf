@@ -1,166 +1,37 @@
-terraform {
-  required_version = ">= 1.6.0"
-
-  required_providers {
-    aws = {
-      source  = "hashicorp/aws"
-      version = "~> 6.0"
-    }
-  }
-}
-
-provider "aws" {
-  region = var.aws_region
-
-  default_tags {
-    tags = {
-      Project     = "Shasta-UCertify-Windows-Server-Lab"
-      ManagedBy   = "Terraform"
-      Environment = "Learning"
-    }
-  }
-}
-
 data "aws_availability_zones" "available" {
   state = "available"
-}
 
-# AWS maintains this public parameter with the current Windows Server 2022 AMI.
-data "aws_ssm_parameter" "windows_server_2022" {
-  name = "/aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base"
-}
-
-resource "aws_vpc" "lab" {
-  cidr_block           = var.vpc_cidr
-  enable_dns_support   = true
-  enable_dns_hostnames = true
-
-  tags = {
-    Name = "${var.name_prefix}-vpc"
+  filter {
+    name   = "opt-in-status"
+    values = ["opt-in-not-required"]
   }
 }
 
-resource "aws_internet_gateway" "lab" {
-  vpc_id = aws_vpc.lab.id
-
-  tags = {
-    Name = "${var.name_prefix}-igw"
-  }
+# AWS keeps these public parameters set to its latest Windows Server 2022 images.
+data "aws_ssm_parameter" "windows" {
+  for_each = toset(["Full", "Core"])
+  name     = "/aws/service/ami-windows-latest/Windows_Server-2022-English-${each.key}-Base"
 }
 
-resource "aws_subnet" "public" {
-  vpc_id                  = aws_vpc.lab.id
-  cidr_block              = var.subnet_cidr
-  availability_zone       = data.aws_availability_zones.available.names[0]
-  map_public_ip_on_launch = false
-
-  tags = {
-    Name = "${var.name_prefix}-public-subnet"
-  }
-}
-
-resource "aws_route_table" "public" {
-  vpc_id = aws_vpc.lab.id
-
-  route {
-    cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.lab.id
-  }
-
-  tags = {
-    Name = "${var.name_prefix}-public-rt"
-  }
-}
-
-resource "aws_route_table_association" "public" {
-  subnet_id      = aws_subnet.public.id
-  route_table_id = aws_route_table.public.id
-}
-
-resource "aws_security_group" "servers" {
-  name        = "${var.name_prefix}-servers"
-  description = "Lab server access; RDP is allowed only from the configured admin CIDR."
-  vpc_id      = aws_vpc.lab.id
-
-  # Allows the DC and member server to communicate with each other for AD DS,
-  # DNS, domain join, and lab exercises. This rule is limited to instances
-  # assigned this security group.
-  ingress {
-    description = "Lab server to lab server"
-    protocol    = "-1"
-    from_port   = 0
-    to_port     = 0
-    self        = true
-  }
-
-  dynamic "ingress" {
-    for_each = var.admin_cidr == null ? [] : [var.admin_cidr]
-
-    content {
-      description = "RDP from the administrator's approved CIDR"
-      protocol    = "tcp"
-      from_port   = 3389
-      to_port     = 3389
-      cidr_blocks = [ingress.value]
-    }
-  }
-
-  egress {
-    description = "Outbound access for Windows updates and Systems Manager"
-    protocol    = "-1"
-    from_port   = 0
-    to_port     = 0
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  tags = {
-    Name = "${var.name_prefix}-servers-sg"
-  }
-}
-
-data "aws_iam_policy" "ssm_core" {
-  name = "AmazonSSMManagedInstanceCore"
-}
-
-resource "aws_iam_role" "ssm" {
-  name = "${var.name_prefix}-ssm-role"
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Principal = {
-        Service = "ec2.amazonaws.com"
-      }
-      Action = "sts:AssumeRole"
-    }]
-  })
-}
-
-resource "aws_iam_role_policy_attachment" "ssm_core" {
-  role       = aws_iam_role.ssm.name
-  policy_arn = data.aws_iam_policy.ssm_core.arn
-}
-
-resource "aws_iam_instance_profile" "ssm" {
-  name = "${var.name_prefix}-instance-profile"
-  role = aws_iam_role.ssm.name
+locals {
+  dns_resolver = cidrhost(var.vpc_cidr, 2)
 }
 
 resource "aws_instance" "dc" {
-  ami                         = data.aws_ssm_parameter.windows_server_2022.value
+  ami                         = nonsensitive(data.aws_ssm_parameter.windows["Full"].value)
   instance_type               = var.domain_controller_instance_type
   subnet_id                   = aws_subnet.public.id
   private_ip                  = var.domain_controller_private_ip
   associate_public_ip_address = true
   vpc_security_group_ids      = [aws_security_group.servers.id]
-  iam_instance_profile        = aws_iam_instance_profile.ssm.name
+  iam_instance_profile        = aws_iam_instance_profile.server["dc"].name
 
   user_data = templatefile("${path.module}/dc-bootstrap.ps1.tftpl", {
-    domain_name             = var.domain_name
-    netbios_name            = var.netbios_name
-    local_admin_password_b64 = base64encode(var.local_admin_password)
-    dsrm_password_b64       = base64encode(var.dsrm_password)
+    domain_name      = var.domain_name
+    dns_resolver     = local.dns_resolver
+    netbios_name     = var.netbios_name
+    parameter_prefix = local.parameter_prefix
+    region           = var.aws_region
   })
 
   root_block_device {
@@ -181,28 +52,40 @@ resource "aws_instance" "dc" {
     Role = "DomainController"
   }
 
+  # A new Windows image must not replace a server and erase its lab work.
+  lifecycle {
+    ignore_changes = [ami]
+
+    precondition {
+      condition     = local.ips_are_valid
+      error_message = "Both server addresses must be different, usable addresses inside subnet_cidr. AWS reserves the first four and the last."
+    }
+  }
+
   depends_on = [
+    aws_iam_role_policy.server,
     aws_route_table_association.public,
-    aws_iam_role_policy_attachment.ssm_core
+    aws_ssm_parameter.password,
   ]
 }
 
 resource "aws_instance" "member" {
   count = var.create_member_server ? 1 : 0
 
-  ami                         = data.aws_ssm_parameter.windows_server_2022.value
+  ami                         = nonsensitive(data.aws_ssm_parameter.windows[var.member_server_edition].value)
   instance_type               = var.member_server_instance_type
   subnet_id                   = aws_subnet.public.id
   private_ip                  = var.member_server_private_ip
   associate_public_ip_address = true
   vpc_security_group_ids      = [aws_security_group.servers.id]
-  iam_instance_profile        = aws_iam_instance_profile.ssm.name
+  iam_instance_profile        = aws_iam_instance_profile.server["member"].name
 
   user_data = templatefile("${path.module}/member-bootstrap.ps1.tftpl", {
-    domain_name              = var.domain_name
-    netbios_name             = var.netbios_name
-    domain_controller_ip     = aws_instance.dc.private_ip
-    local_admin_password_b64 = base64encode(var.local_admin_password)
+    domain_controller_ip = aws_instance.dc.private_ip
+    domain_name          = var.domain_name
+    netbios_name         = var.netbios_name
+    parameter_prefix     = local.parameter_prefix
+    region               = var.aws_region
   })
 
   root_block_device {
@@ -223,8 +106,18 @@ resource "aws_instance" "member" {
     Role = "DomainMember"
   }
 
-  depends_on = [
-    aws_instance.dc,
-    aws_iam_role_policy_attachment.ssm_core
-  ]
+  lifecycle {
+    ignore_changes = [ami]
+  }
+}
+
+# Stopping the servers ends their hourly charge. Their disks still cost money.
+resource "aws_ec2_instance_state" "server" {
+  for_each = merge(
+    { dc = aws_instance.dc.id },
+    { for i in aws_instance.member : "member" => i.id },
+  )
+
+  instance_id = each.value
+  state       = var.power_state
 }

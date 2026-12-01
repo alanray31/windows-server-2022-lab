@@ -1,0 +1,6 @@
+# The servers need outbound access to AWS, Windows updates, and script downloads, and AWS
+# addresses change. Inbound internet traffic is blocked by default.
+AWS-0104
+
+# VPC flow logs would add cost to a short-lived lab that has no real data.
+AWS-0178
