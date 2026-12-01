@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Naming bash turns on pipefail, so a failed test still fails when its output is piped.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   checks:
     runs-on: ubuntu-24.04

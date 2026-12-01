@@ -98,9 +98,10 @@ function save_message(mixed $name, mixed $body): string
     if ($name === null || $body === null) {
         return 'invalid';
     }
+    // PDO sends values as text. Without CAST, SQLite would treat every count as under the limit.
     $saved = query(
         "INSERT INTO messages (name, body, created_at) SELECT ?, ?, ?
-         WHERE (SELECT COUNT(*) FROM messages WHERE status = 'pending') < ?",
+         WHERE (SELECT COUNT(*) FROM messages WHERE status = 'pending') < CAST(? AS INTEGER)",
         [$name, $body, time(), PENDING_LIMIT]
     )->rowCount();
     return $saved ? 'thanks' : 'full';
