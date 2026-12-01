@@ -9,6 +9,9 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
   }
+  mock_data "aws_ec2_managed_prefix_list" {
+    defaults = { id = "pl-cloudfront" }
+  }
   mock_data "aws_ssm_parameter" {
     defaults = { value = "ami-0123456789abcdef0" }
   }
@@ -19,18 +22,18 @@ run "defaults_are_safe" {
 
   assert {
     condition     = length([for r in aws_security_group.servers.ingress : r if length(coalesce(r.cidr_blocks, [])) > 0]) == 0
-    error_message = "By default, nothing on the internet may connect to the servers."
+    error_message = "By default, nothing on the internet may connect to the domain servers."
   }
 
   assert {
-    condition = alltrue([for i in concat([aws_instance.dc], aws_instance.member) :
+    condition = alltrue([for i in concat([aws_instance.dc], aws_instance.member, values(aws_instance.web)) :
     i.metadata_options[0].http_tokens == "required" && i.root_block_device[0].encrypted])
     error_message = "Every server needs IMDSv2 and an encrypted disk."
   }
 
   assert {
-    condition     = length(aws_instance.member) == 1 && length(aws_ec2_instance_state.server) == 2
-    error_message = "The default lab has two servers."
+    condition     = length(aws_instance.member) == 1 && length(aws_instance.web) == 1 && length(aws_ec2_instance_state.server) == 3
+    error_message = "The default lab has three servers."
   }
 
   assert {
@@ -88,6 +91,41 @@ run "setup_scripts_use_the_settings" {
   }
 }
 
+run "public_site_is_isolated" {
+  command = plan
+
+  variables {
+    admin_cidr = "203.0.113.25/32"
+  }
+
+  assert {
+    condition = [for r in aws_security_group.web["web"].ingress :
+      [r.from_port, r.to_port, length(coalesce(r.cidr_blocks, [])), tolist(r.prefix_list_ids)[0], r.self == true]
+    ] == [[80, 80, 0, "pl-cloudfront", false]]
+    error_message = "Only CloudFront may connect to the web server, and only on port 80."
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_iam_role_policy.server["web"].policy).Statement) == 1 && !strcontains(aws_iam_role_policy.server["web"].policy, "GetParameter")
+    error_message = "The web server must not read any passwords."
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.site["web"].default_cache_behavior[0].viewer_protocol_policy == "redirect-to-https"
+    error_message = "Visitors must use HTTPS."
+  }
+
+  assert {
+    condition     = length(aws_instance.web["web"].user_data) < 16384 && strcontains(aws_instance.web["web"].user_data, "'C:\\LabSite\\app\\lib.php'")
+    error_message = "The startup script must include the site and stay under 16 KB."
+  }
+
+  assert {
+    condition     = !strcontains(aws_instance.web["web"].user_data, "Get-SSMParameter")
+    error_message = "The web server's startup script must not read passwords."
+  }
+}
+
 run "one_rdp_address_is_allowed" {
   command = plan
 
@@ -108,12 +146,13 @@ run "server_core_dc_only_and_stopped" {
 
   variables {
     create_member_server  = false
+    create_public_site    = false
     member_server_edition = "Core"
     power_state           = "stopped"
   }
 
   assert {
-    condition     = length(aws_instance.member) == 0 && aws_ec2_instance_state.server["dc"].state == "stopped"
+    condition     = length(aws_instance.member) == 0 && length(aws_instance.web) == 0 && !contains(keys(aws_iam_role.server), "web") && output.site_url == null && aws_ec2_instance_state.server["dc"].state == "stopped"
     error_message = "The lab must support a DC on its own and stopped servers."
   }
 }
