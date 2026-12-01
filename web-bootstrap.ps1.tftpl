@@ -28,7 +28,7 @@ try {
 
     # PHP needs this Microsoft runtime. Check its signature before running it.
     $Runtime = Join-Path $Root 'vc_redist.x64.exe'
-    Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $Runtime -UseBasicParsing
+    Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $Runtime -UseBasicParsing -TimeoutSec 300
     $Signature = Get-AuthenticodeSignature $Runtime
     if ($Signature.Status -ne 'Valid' -or $Signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
         throw 'The Visual C++ runtime signature is not valid.'
@@ -39,7 +39,7 @@ try {
     # Check PHP's official SHA-256 checksum before unpacking it.
     if (-not (Test-Path "$Php\php-cgi.exe")) {
         $Zip = Join-Path $Root 'php.zip'
-        Invoke-WebRequest '${php_url}' -OutFile $Zip -UseBasicParsing
+        Invoke-WebRequest '${php_url}' -OutFile $Zip -UseBasicParsing -TimeoutSec 300
         if ((Get-FileHash $Zip -Algorithm SHA256).Hash -ne '${php_sha256}') { throw 'The PHP checksum does not match.' }
         Expand-Archive $Zip -DestinationPath $Php -Force
     }

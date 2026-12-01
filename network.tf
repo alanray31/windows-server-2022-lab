@@ -1,9 +1,9 @@
 locals {
   # Address checks use the first three octets, so the subnet must be a /24.
   subnet_start  = join(".", slice(split(".", cidrhost(var.subnet_cidr, 0)), 0, 3))
-  server_ips    = [var.domain_controller_private_ip, var.member_server_private_ip]
+  server_ips    = concat([var.domain_controller_private_ip], var.create_member_server ? [var.member_server_private_ip] : [])
   usable_ips    = [for n in range(4, 255) : "${local.subnet_start}.${n}"]
-  ips_are_valid = length(setsubtract(local.server_ips, local.usable_ips)) == 0 && length(distinct(local.server_ips)) == 2
+  ips_are_valid = length(setsubtract(local.server_ips, local.usable_ips)) == 0 && length(distinct(local.server_ips)) == length(local.server_ips)
 }
 
 resource "aws_vpc" "lab" {
@@ -39,6 +39,13 @@ resource "aws_subnet" "public" {
 
   tags = {
     Name = "${var.name_prefix}-public-subnet"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = cidrhost("${cidrhost(var.subnet_cidr, 0)}/${split("/", var.vpc_cidr)[1]}", 0) == cidrhost(var.vpc_cidr, 0)
+      error_message = "subnet_cidr must be inside vpc_cidr."
+    }
   }
 }
 

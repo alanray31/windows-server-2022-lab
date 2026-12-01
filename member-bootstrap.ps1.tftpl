@@ -46,6 +46,7 @@ try {
             }
         }
 
+        if (-not $Connected) { throw 'DNS or the Systems Manager agent was not ready.' }
         if (-not (Test-Path $Done)) { Set-Content -Path $Done -Value (Get-Date -Format o) }
         Write-Status 'MEMBER01 setup is complete.'
     }
@@ -58,6 +59,8 @@ try {
         Write-Status 'Getting this server''s passwords.'
         Set-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex -ResetServerAddresses
         Clear-DnsClientCache
+        try { Restart-Service AmazonSSMAgent -Force }
+        catch { Write-Status 'The Systems Manager agent will start after setup.' }
         $AdminPassword = Get-LabPassword 'member-admin'
         $JoinPassword = Get-LabPassword 'domain-join'
         Set-LocalUser -Name 'Administrator' -Password $AdminPassword

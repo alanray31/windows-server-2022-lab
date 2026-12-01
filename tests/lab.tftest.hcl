@@ -65,12 +65,12 @@ run "setup_scripts_use_the_settings" {
   command = plan
 
   variables {
-    domain_name  = "lab.example"
+    domain_name  = "lab.internal"
     netbios_name = "LAB"
   }
 
   assert {
-    condition     = strcontains(aws_instance.dc.user_data, "'lab.example'") && strcontains(aws_instance.dc.user_data, "\"/ucertify-ws22/$Name\"")
+    condition     = strcontains(aws_instance.dc.user_data, "'lab.internal'") && strcontains(aws_instance.dc.user_data, "\"/ucertify-ws22/$Name\"")
     error_message = "The DC script must use the domain and the password path."
   }
 
@@ -187,6 +187,51 @@ run "rejects_unsafe_or_invalid_settings" {
     var.member_server_edition,
     var.power_state,
   ]
+}
+
+run "default_domain_works_with_windows_dns" {
+  command = plan
+
+  assert {
+    condition     = var.domain_name == "corp.internal"
+    error_message = "The default domain must be one that Windows DNS accepts."
+  }
+}
+
+run "rejects_example_domains" {
+  command = plan
+
+  variables {
+    domain_name = "corp.example"
+  }
+
+  expect_failures = [var.domain_name]
+}
+
+run "rejects_subnet_outside_vpc" {
+  command = plan
+
+  variables {
+    subnet_cidr                  = "10.99.1.0/24"
+    domain_controller_private_ip = "10.99.1.10"
+    member_server_private_ip     = "10.99.1.20"
+  }
+
+  expect_failures = [aws_subnet.public]
+}
+
+run "ignores_unused_member_address" {
+  command = plan
+
+  variables {
+    create_member_server     = false
+    member_server_private_ip = "10.20.1.10"
+  }
+
+  assert {
+    condition     = length(aws_instance.member) == 0
+    error_message = "MEMBER01 must not be created."
+  }
 }
 
 run "rejects_reserved_server_address" {

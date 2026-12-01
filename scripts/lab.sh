@@ -10,6 +10,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 PROJECT="Shasta-UCertify-Windows-Server-Lab"
+# Each run has its own plan file, so another run cannot replace the plan you reviewed.
+PLAN="lab-$$.tfplan"
 
 usage() {
   echo "Usage: scripts/lab.sh plan | build | status | destroy" >&2
@@ -45,7 +47,12 @@ has_resource() {
 
 has_lab() {
   local resources
-  resources="$(terraform state list 2>/dev/null)" || return 1
+  # No state file means no lab. If the file exists but cannot be read, stop.
+  if ! resources="$(terraform state list 2>/dev/null)"; then
+    [[ ! -e terraform.tfstate ]] && return 1
+    echo "ERROR: cannot read terraform.tfstate. The lab may still be running, so check AWS." >&2
+    exit 1
+  fi
   has_resource "$resources"
 }
 
@@ -53,8 +60,12 @@ wait_for_site() {
   local url
   url="$(terraform output -raw site_url 2>/dev/null)" || return 0
   [[ "$url" == https://* ]] || return 0
+  if [[ "$(terraform output -raw power_state 2>/dev/null)" == stopped ]]; then
+    echo "The servers are stopped, so the site is offline."
+    return 0
+  fi
   echo "Waiting up to 30 minutes for $url"
-  for _ in {1..90}; do
+  for _ in {1..60}; do
     if [[ "$(curl -fsS --max-time 10 "$url/?health=1" 2>/dev/null)" == ok ]]; then
       echo "The site works: $url"
       return 0
@@ -72,11 +83,11 @@ case "$command" in
     terraform plan -input=false
     ;;
   build)
-    terraform plan -input=false -out=lab.tfplan
+    terraform plan -input=false -out="$PLAN"
     echo
     echo "AWS will charge for this lab until you run: scripts/lab.sh destroy"
     confirm build
-    terraform apply -input=false lab.tfplan
+    terraform apply -input=false "$PLAN"
     wait_for_site
     echo "The domain servers can take up to an hour. Check them with labs/17-health-check.ps1."
     ;;
@@ -94,11 +105,11 @@ case "$command" in
   destroy)
     has_lab || { echo "This folder has no lab to delete. If you built the lab elsewhere, run this there."; exit 0; }
     region="$(terraform output -raw region)"
-    terraform plan -destroy -input=false -out=lab.tfplan
+    terraform plan -destroy -input=false -out="$PLAN"
     echo
     echo "This permanently deletes everything listed above, including the domain, votes and messages."
     confirm destroy
-    terraform apply -input=false lab.tfplan
+    terraform apply -input=false "$PLAN"
     # If the state cannot be read, do not report that everything was deleted.
     if ! remaining="$(terraform state list)"; then
       echo "ERROR: could not confirm that everything was deleted. Check AWS." >&2

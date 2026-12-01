@@ -3,7 +3,7 @@ data "aws_availability_zones" "available" {
 
   filter {
     name   = "opt-in-status"
-    values = ["opt-in-not-required"]
+    values = ["opt-in-not-required", "opted-in"]
   }
 }
 
@@ -58,7 +58,7 @@ resource "aws_instance" "dc" {
 
     precondition {
       condition     = local.ips_are_valid
-      error_message = "Both server addresses must be different, usable addresses inside subnet_cidr. AWS reserves the first four and the last."
+      error_message = "Server addresses must be different, usable addresses inside subnet_cidr. AWS reserves the first four and the last."
     }
   }
 

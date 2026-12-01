@@ -1,6 +1,8 @@
 """Test scripts/lab.sh with fake terraform, aws and curl commands. Nothing contacts AWS."""
 import os
 import pty
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,7 +14,7 @@ FAKES = {
 echo "terraform $*" >> "$LOG"
 case "$1 $2" in
   "state list") [ -f "$STATE" ] || exit 1; cat "$STATE" ;;
-  "output -raw") [ "$3" = region ] && printf us-east-1 && exit 0; printf '%s' "$SITE_URL"; [ -n "$SITE_URL" ] ;;
+  "output -raw") [ "$3" = region ] && printf us-east-1 && exit 0; [ "$3" = power_state ] && printf '%s' "${POWER:-running}" && exit 0; printf '%s' "$SITE_URL"; [ -n "$SITE_URL" ] ;;
   "apply -input=false") [ -z "$FAIL_APPLY" ] || exit 1; [ -n "$KEEP_STATE" ] || : > "$STATE"; [ -z "$BREAK_STATE" ] || mv "$STATE" "$STATE.broken" ;;
 esac
 """,
@@ -23,7 +25,7 @@ case "$1 $2" in
   "ec2 describe-instances") printf '%s' "$LEFTOVER" ;;
 esac
 """,
-    "curl": "#!/bin/sh\nprintf ok\n",
+    "curl": "#!/bin/sh\necho \"curl $*\" >> \"$LOG\"\nprintf ok\n",
 }
 
 
@@ -37,12 +39,17 @@ class LabScript(unittest.TestCase):
             path.write_text(text)
             path.chmod(0o755)
         self.log, self.state = self.dir / "log", self.dir / "state"
+        # Run a copy, so the tests never use a real lab's state file.
+        self.project = self.dir / "project"
+        (self.project / "scripts").mkdir(parents=True)
+        self.script = self.project / "scripts/lab.sh"
+        shutil.copy(ROOT / "scripts/lab.sh", self.script)
         self.log.touch()
 
     def run_lab(self, *args, answer=None, **env):
         env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}", "LOG": str(self.log), "STATE": str(self.state),
                "SITE_URL": "", **env}
-        command = [str(ROOT / "scripts/lab.sh"), *args]
+        command = [str(self.script), *args]
         if answer is None:
             r = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30)
             return r.returncode, r.stdout + r.stderr
@@ -91,7 +98,15 @@ class LabScript(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("The site works", out)
         lines = [x for x in self.calls().splitlines() if " plan " in x or " apply " in x]
-        self.assertEqual(lines, ["terraform plan -input=false -out=lab.tfplan", "terraform apply -input=false lab.tfplan"])
+        self.assertEqual(len(lines), 2)
+        plan = re.fullmatch(r"terraform plan -input=false -out=(lab-\d+\.tfplan)", lines[0]).group(1)
+        self.assertEqual(lines[1], f"terraform apply -input=false {plan}")
+        self.assertIn("https://example.cloudfront.net/?health=1", self.calls())
+
+    def test_stopped_site_is_not_checked(self):
+        code, out = self.run_lab("build", answer="build", SITE_URL="https://example.cloudfront.net", POWER="stopped")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("curl", self.calls())
 
     def test_destroy_does_nothing_without_a_lab(self):
         for text in (None, "", "data.aws_partition.current\n"):
@@ -100,12 +115,20 @@ class LabScript(unittest.TestCase):
             self.assertEqual(self.run_lab("destroy")[0], 0)
         self.assertNotIn("plan", self.calls())
 
+    def test_unreadable_state_is_an_error_not_an_empty_lab(self):
+        (self.project / "terraform.tfstate").write_text("damaged")
+        for command in ("status", "destroy"):
+            code, out = self.run_lab(command)
+            self.assertEqual(code, 1)
+            self.assertIn("may still be running", out)
+        self.assertNotIn("apply", self.calls())
+
     def test_destroy_uses_the_reviewed_plan_and_checks_aws(self):
         self.lab_exists()
         code, out = self.run_lab("destroy", answer="destroy")
         self.assertEqual(code, 0, out)
         self.assertIn("None found", out)
-        self.assertIn("terraform plan -destroy -input=false -out=lab.tfplan\nterraform apply -input=false lab.tfplan", self.calls())
+        self.assertRegex(self.calls(), r"plan -destroy -input=false -out=(lab-\d+\.tfplan)\nterraform apply -input=false \1\n")
         self.assertIn("aws ec2 describe-vpcs --region us-east-1", self.calls())
         self.assertNotIn("auto-approve", self.calls())
 
