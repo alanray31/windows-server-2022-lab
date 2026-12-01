@@ -106,7 +106,7 @@ try {
                 $Ready = $true
             }
             catch {
-                if ($Attempt % 4 -eq 1) { Write-Status "Attempt $${Attempt}: $($_.Exception.Message)" }
+                if ($Attempt % 4 -eq 1) { Write-Status ('Attempt {0}: {1}' -f $Attempt, $_.Exception.Message) }
                 Start-Sleep -Seconds 15
             }
         }
