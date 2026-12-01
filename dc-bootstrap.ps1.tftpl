@@ -49,6 +49,35 @@ try {
                 Start-Sleep -Seconds 10
             }
         }
+
+        # Other servers find the domain through these zones. Create any that are missing, then
+        # check the record they need. Setup is not complete until that record works.
+        $Found = $false
+        for ($Attempt = 1; $Attempt -le 80 -and -not $Found; $Attempt++) {
+            try {
+                Get-ADDomain -Server localhost | Out-Null
+                $Zones = @{ '${domain_name}' = 'Domain'; '_msdcs.${domain_name}' = 'Forest' }
+                foreach ($Zone in $Zones.Keys) {
+                    if (-not (Get-DnsServerZone -Name $Zone -ErrorAction SilentlyContinue)) {
+                        Add-DnsServerPrimaryZone -Name $Zone -ReplicationScope $Zones[$Zone] -DynamicUpdate Secure
+                        Write-Status "Created the missing DNS zone $Zone."
+                    }
+                }
+                Register-DnsClient
+                nltest.exe /dsregdns | Out-Null
+                Start-Sleep -Seconds 5
+                Clear-DnsClientCache
+                Resolve-DnsName '_ldap._tcp.dc._msdcs.${domain_name}' -Type SRV -Server 127.0.0.1 -DnsOnly | Out-Null
+                Resolve-DnsName 'dc01.${domain_name}' -Type A -Server 127.0.0.1 -DnsOnly | Out-Null
+                $Found = $true
+                Write-Status 'The domain can be found in DNS.'
+            }
+            catch {
+                if ($Attempt % 4 -eq 1) { Write-Status ('Checking domain DNS, attempt {0}: {1}' -f $Attempt, $_.Exception.Message) }
+                Start-Sleep -Seconds 10
+            }
+        }
+        if (-not $Found) { throw 'The domain could not be found in DNS.' }
     }
 
     if (Test-Path $Done) {
