@@ -7,14 +7,14 @@ $Files = @(Get-ChildItem (Join-Path $Root 'labs') -Filter *.ps1) +
     @(Get-ChildItem $PSScriptRoot -Filter *.ps1) +
     @(Get-ChildItem $Root -Filter *.ps1.tftpl)
 
-if ($Files.Count -lt 9) { throw 'Some scripts are missing.' }
+if ($Files.Count -lt 11) { throw 'Some scripts are missing.' }
 
 foreach ($File in $Files) {
     $Text = Get-Content $File.FullName -Raw
     if ($File.Name -like '*.tftpl') {
         # Keep only the PowerShell, and replace each Terraform value with sample text.
         if ($Text -notmatch '(?s)<powershell>(.*)</powershell>') { throw "$($File.Name) has no PowerShell block." }
-        $Text = $Matches[1] -replace '\$\{[a-z_]+\}', 'sample'
+        $Text = $Matches[1] -replace '(?m)^%\{.*$', '' -replace '\$\{[a-z0-9_]+\}', 'sample'
     }
 
     $Tokens = $null

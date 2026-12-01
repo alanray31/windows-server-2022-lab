@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Naming bash turns on pipefail, so a failed test still fails when its output is piped.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   checks:
     runs-on: ubuntu-24.04
@@ -26,6 +31,12 @@ jobs:
           terraform validate
       - name: Run Terraform tests with a mock AWS provider
         run: terraform test
+      - name: Test the PHP site
+        run: |
+          php --version | head -1
+          find site -name '*.php' -exec php -l {} +
+          python3 -m unittest discover -s tests -v 2>&1 | tee site-tests.log
+          if grep -q skipped site-tests.log; then echo "ERROR: the site tests did not run." >&2; exit 1; fi
       - name: Check PowerShell scripts
         shell: pwsh
         run: ./scripts/check-powershell.ps1

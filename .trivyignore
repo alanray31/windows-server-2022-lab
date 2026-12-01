@@ -4,3 +4,10 @@ AWS-0104
 
 # VPC flow logs would add cost to a short-lived lab that has no real data.
 AWS-0178
+
+# CloudFront access logs would add storage and save visitor IP addresses.
+AWS-0010
+
+# A web firewall would add cost to this short-lived site. The site limits entries, requires
+# form tokens, reviews messages, and has no login or admin page.
+AWS-0011

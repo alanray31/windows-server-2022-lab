@@ -100,6 +100,18 @@ variable "member_server_edition" {
   }
 }
 
+variable "create_public_site" {
+  description = "Create the public PHP site on its own IIS server."
+  type        = bool
+  default     = true
+}
+
+variable "web_server_instance_type" {
+  description = "EC2 instance type for the public web server."
+  type        = string
+  default     = "t3.medium"
+}
+
 variable "power_state" {
   description = "Whether the servers are running or stopped."
   type        = string
