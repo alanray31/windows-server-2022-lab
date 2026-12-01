@@ -101,6 +101,8 @@ try {
     }
     else {
         Write-Status 'Step 3: creating the join account.'
+        # Get the password before retrying, so a permission error stops setup right away.
+        $JoinPassword = Get-LabPassword 'domain-join'
         $Ready = $false
         $Problem = ''
 
@@ -116,7 +118,7 @@ try {
                         Name            = 'labjoin'
                         SamAccountName  = 'labjoin'
                         Description     = 'Joins the member server to the domain'
-                        AccountPassword = Get-LabPassword 'domain-join'
+                        AccountPassword = $JoinPassword
                         Enabled         = $true
                         Server          = 'localhost'
                     }
@@ -124,12 +126,16 @@ try {
                 }
                 elseif (-not $User.Enabled) {
                     # Finish creating the account if an earlier attempt stopped partway.
-                    Set-ADAccountPassword $User -Reset -NewPassword (Get-LabPassword 'domain-join') -Server localhost
+                    Set-ADAccountPassword $User -Reset -NewPassword $JoinPassword -Server localhost
                     Enable-ADAccount $User -Server localhost
                 }
                 $Ready = $true
             }
             catch {
+                # Retry only while Active Directory is starting. Error 8208 means it cannot
+                # assign an ID to a new account yet. Any other error stops setup.
+                $Starting = $_.Exception.GetType().Name -in 'ADServerDownException', 'TimeoutException'
+                if (-not $Starting -and $_.Exception.ErrorCode -ne 8208) { throw }
                 $Problem = $_.Exception.Message
                 if ($Attempt % 4 -eq 1) { Write-Status ('Attempt {0}: {1}' -f $Attempt, $Problem) }
                 Start-Sleep -Seconds 15

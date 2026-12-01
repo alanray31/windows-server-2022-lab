@@ -6,12 +6,15 @@ const CHOICES = ['ad' => 'Active Directory', 'dns' => 'DNS and DHCP', 'gpo' => '
 const NAME_MAX = 40;
 const MESSAGE_MAX = 500;
 const VISITOR_LIMIT = 6;     // Posts and votes per visitor every 10 minutes.
-const SITE_LIMIT = 300;      // Posts and votes for the whole site every hour.
+const SITE_LIMIT = 300;      // Votes for the whole site every hour. Messages have their own count.
 const PENDING_LIMIT = 200;   // New messages stop until some are reviewed.
+const MESSAGE_TOTAL = 5000;  // These two totals keep the database well under its 1 GB disk.
+const VOTE_TOTAL = 100000;
 
 function data_dir(): string
 {
-    return getenv('LAB_DATA_DIR') ?: dirname(__DIR__) . DIRECTORY_SEPARATOR . 'data';
+    // On Windows, the database is on a separate disk that is kept when the lab is destroyed.
+    return getenv('LAB_DATA_DIR') ?: (PHP_OS_FAMILY === 'Windows' ? 'S:\\data' : dirname(__DIR__) . '/data');
 }
 
 function db(): PDO
@@ -26,7 +29,7 @@ function db(): PDO
         $db->exec("CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY, name TEXT NOT NULL, body TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
-            created_at INTEGER NOT NULL)");
+            created_at INTEGER NOT NULL, entry TEXT UNIQUE)");
         $db->exec('CREATE TABLE IF NOT EXISTS votes (voter TEXT PRIMARY KEY, choice TEXT NOT NULL)');
         $db->exec('CREATE TABLE IF NOT EXISTS limits (name TEXT PRIMARY KEY, total INTEGER NOT NULL, expires INTEGER NOT NULL)');
         $db->exec('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -73,36 +76,63 @@ function add_to_limit(string $name, int $seconds): int
     )->fetchColumn();
 }
 
-// The database stores a keyed code that changes each day, not the visitor's address.
-function within_limits(string $address): bool
+// One IPv6 connection can use a whole /64 network, so count that network as one visitor.
+function visitor_network(string $address): string
 {
-    query('DELETE FROM limits WHERE expires < ?', [time()]);
-    $visitor = add_to_limit('visitor:' . sign(gmdate('Y-m-d') . $address), 600);
-    return $visitor <= VISITOR_LIMIT && add_to_limit('site', 3600) <= SITE_LIMIT;
+    $bytes = @inet_pton($address);
+    return $bytes !== false && strlen($bytes) === 16 ? bin2hex(substr($bytes, 0, 8)) : $address;
 }
 
-function save_vote(string $voter, mixed $choice): bool
+// Call this only for valid entries. Votes and messages have separate site limits, so using up
+// one does not block the other. The database stores a keyed code that changes each day, not
+// the visitor's address.
+function within_limits(string $type, string $address): bool
+{
+    $address = visitor_network($address);
+    query('DELETE FROM limits WHERE expires < CAST(? AS INTEGER)', [time()]);
+    $visitor = add_to_limit('visitor:' . sign(gmdate('Y-m-d') . $address), 600);
+    return $visitor <= VISITOR_LIMIT && add_to_limit("site:$type", 3600) <= SITE_LIMIT;
+}
+
+function save_vote(string $visitor, mixed $choice, string $address): string
 {
     if (!is_string($choice) || !isset(CHOICES[$choice])) {
-        return false;
+        return 'invalid';
     }
-    query('INSERT INTO votes VALUES (?, ?) ON CONFLICT (voter) DO UPDATE SET choice = excluded.choice', [$voter, $choice]);
-    return true;
+    if (!within_limits('vote', $address)) {
+        return 'limit';
+    }
+    // When the poll is full, people who already voted can still change their vote.
+    $voter = sign("vote:$visitor");
+    $saved = query(
+        'INSERT INTO votes SELECT ?, ?
+         WHERE (SELECT COUNT(*) FROM votes) < CAST(? AS INTEGER) OR EXISTS (SELECT 1 FROM votes WHERE voter = ?)
+         ON CONFLICT (voter) DO UPDATE SET choice = excluded.choice',
+        [$voter, $choice, VOTE_TOTAL, $voter]
+    )->rowCount();
+    return $saved ? 'voted' : 'closed';
 }
 
 // New messages are always pending. Only moderate.php can approve them.
-function save_message(mixed $name, mixed $body): string
+function save_message(string $visitor, mixed $name, mixed $body, string $address): string
 {
     $name = clean($name, NAME_MAX);
     $body = clean($body, MESSAGE_MAX, true);
     if ($name === null || $body === null) {
         return 'invalid';
     }
+    if (!within_limits('message', $address)) {
+        return 'limit';
+    }
+    // Sending the same message again from the same browser does not save a copy.
+    $entry = sign('message:' . json_encode([$visitor, $name, $body], JSON_THROW_ON_ERROR));
     // PDO sends values as text. Without CAST, SQLite would treat every count as under the limit.
     $saved = query(
-        "INSERT INTO messages (name, body, created_at) SELECT ?, ?, ?
-         WHERE (SELECT COUNT(*) FROM messages WHERE status = 'pending') < CAST(? AS INTEGER)",
-        [$name, $body, time(), PENDING_LIMIT]
+        "INSERT INTO messages (name, body, created_at, entry) SELECT ?, ?, ?, ?
+         WHERE (SELECT COUNT(*) FROM messages WHERE status = 'pending') < CAST(? AS INTEGER)
+         AND (SELECT COUNT(*) FROM messages) < CAST(? AS INTEGER)
+         ON CONFLICT (entry) DO NOTHING",
+        [$name, $body, time(), $entry, PENDING_LIMIT, MESSAGE_TOTAL]
     )->rowCount();
-    return $saved ? 'thanks' : 'full';
+    return $saved || query('SELECT 1 FROM messages WHERE entry = ?', [$entry])->fetchColumn() ? 'thanks' : 'full';
 }

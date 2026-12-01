@@ -34,7 +34,7 @@ resource "aws_internet_gateway" "lab" {
 resource "aws_subnet" "public" {
   vpc_id                  = aws_vpc.lab.id
   cidr_block              = var.subnet_cidr
-  availability_zone       = data.aws_availability_zones.available.names[0]
+  availability_zone       = var.create_public_site ? data.aws_ebs_volume.site["web"].availability_zone : data.aws_availability_zones.available.names[0]
   map_public_ip_on_launch = false
 
   tags = {

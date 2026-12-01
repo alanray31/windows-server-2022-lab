@@ -59,6 +59,15 @@ try {
         Write-Status 'Getting this server''s passwords.'
         Set-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex -ResetServerAddresses
         Clear-DnsClientCache
+        $Online = $false
+        for ($Attempt = 1; $Attempt -le 30 -and -not $Online; $Attempt++) {
+            try {
+                Resolve-DnsName 'ssm.${region}.amazonaws.com' -DnsOnly | Out-Null
+                $Online = $true
+            }
+            catch { Start-Sleep -Seconds 10 }
+        }
+        if (-not $Online) { throw 'AWS could not be found in DNS.' }
         try { Restart-Service AmazonSSMAgent -Force }
         catch { Write-Status 'The Systems Manager agent will start after setup.' }
         $AdminPassword = Get-LabPassword 'member-admin'
