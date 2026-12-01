@@ -37,3 +37,8 @@ output "password_parameters" {
   description = "Names of the encrypted password parameters. This does not show the passwords."
   value       = sort([for p in aws_ssm_parameter.password : p.name])
 }
+
+output "region" {
+  description = "AWS region for the lab."
+  value       = var.aws_region
+}

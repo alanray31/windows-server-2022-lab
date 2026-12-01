@@ -12,3 +12,5 @@ terraform.rc
 *.pem
 *.pfx
 evidence/
+__pycache__/
+site-tests.log
