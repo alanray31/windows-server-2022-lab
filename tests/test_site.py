@@ -25,6 +25,9 @@ class Site(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
+        self.start()
+
+    def start(self):
         self.server = subprocess.Popen(
             ["php", "-d", "display_errors=0", "-S", f"127.0.0.1:{self.port}", "-t", str(ROOT / "site/public")],
             env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -88,6 +91,21 @@ class Site(unittest.TestCase):
         self.assertEqual(self.moderate("approve", "99").returncode, 1)
         self.assertEqual(self.moderate("approve", "1 OR 1=1").returncode, 2)
 
+    def test_data_is_kept_when_the_server_is_replaced(self):
+        visitor = self.visit()
+        self.post({"action": "vote", "choice": "ps"}, visitor)
+        self.post({"action": "message", "name": "Keep", "message": "Saved message"}, visitor)
+        self.moderate("approve", "1")
+        self.server.terminate()
+        self.server.wait()
+        self.start()
+        body = self.request("GET", "/")[2]
+        self.assertIn("Saved message", body)
+        self.assertIn("1 total", body)
+        # The security key is saved too, so this browser still has only one vote.
+        self.assertEqual(self.post({"action": "vote", "choice": "ad"}, visitor), "voted")
+        self.assertEqual(self.rows("SELECT choice FROM votes"), [("ad",)])
+
     def test_visitors_cannot_approve_their_own_message(self):
         self.post({"action": "message", "name": "A", "message": "Hi", "status": "approved"})
         self.assertEqual(self.rows("SELECT status FROM messages"), [("pending",)])
@@ -121,6 +139,56 @@ class Site(unittest.TestCase):
         stored = b"".join(p.read_bytes() for p in Path(self.tmp.name).iterdir())
         self.assertNotIn(b"203.0.113.5", stored)
         self.assertNotIn(b"198.51.100.9", stored)
+
+    def change_db(self, sql, rows=((),)):
+        db = sqlite3.connect(Path(self.tmp.name) / "site.db")
+        db.executemany(sql, rows)
+        db.commit()
+        db.close()
+
+    def test_invalid_entries_do_not_use_the_limits(self):
+        visitor = self.visit()
+        for _ in range(8):
+            self.assertEqual(self.post({"action": "vote", "choice": "other"}, visitor), "invalid")
+            self.assertEqual(self.post({"action": "message", "name": "", "message": ""}, visitor), "invalid")
+        self.assertEqual(self.rows("SELECT * FROM limits"), [])
+
+    def test_full_message_limit_does_not_block_votes(self):
+        message = {"action": "message", "name": "A", "message": "Hi"}
+        self.assertEqual(self.post(message), "thanks")
+        # Include the next hour, in case it starts during the test.
+        hour = int(time.time()) // 3600
+        self.change_db("INSERT OR REPLACE INTO limits VALUES (?, 300, 9999999999)",
+                       [(f"site:message:{hour}",), (f"site:message:{hour + 1}",)])
+        self.assertEqual(self.post(message, address="192.0.2.1:1"), "limit")
+        self.assertEqual(self.post({"action": "vote", "choice": "ad"}, address="192.0.2.2:1"), "voted")
+
+    def test_one_ipv6_network_is_one_visitor(self):
+        vote = {"action": "vote", "choice": "ad"}
+        # Allow for a new 10-minute period during the test.
+        results = [self.post(vote, address=f"2001:db8:1:2::{i:x}:443") for i in range(1, 15)]
+        self.assertIn("limit", results)
+        self.assertEqual(self.post(vote, address="2001:db8:1:3::1:443"), "voted")
+
+    def test_repeated_message_is_saved_once(self):
+        visitor = self.visit()
+        message = {"action": "message", "name": "A", "message": "Hi"}
+        self.assertEqual(self.post(message, visitor), "thanks")
+        self.assertEqual(self.post(message, visitor), "thanks")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM messages"), [(1,)])
+        self.assertEqual(self.post({**message, "message": "Hi again"}, visitor), "thanks")
+        self.assertEqual(self.post(message, address="192.0.2.1:1"), "thanks")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM messages"), [(3,)])
+
+    def test_database_growth_is_limited(self):
+        visitor = self.visit()
+        self.assertEqual(self.post({"action": "vote", "choice": "ad"}, visitor), "voted")
+        self.change_db("INSERT INTO votes VALUES (?, 'ad')", [(str(i),) for i in range(99999)])
+        self.assertEqual(self.post({"action": "vote", "choice": "ad"}, address="192.0.2.1:1"), "closed")
+        self.assertEqual(self.post({"action": "vote", "choice": "dns"}, visitor), "voted")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM votes"), [(100000,)])
+        self.change_db("INSERT INTO messages (name, body, status, created_at) VALUES ('A', 'B', 'rejected', 1)", [()] * 5000)
+        self.assertEqual(self.post({"action": "message", "name": "A", "message": "Hi"}, address="192.0.2.2:1"), "full")
 
     def test_rejects_bad_text_spam_and_too_many_waiting_messages(self):
         bad = [("", "Hi"), ("A" * 41, "Hi"), ("A", ""), ("A", "x" * 501), ("A", b"\xff")]

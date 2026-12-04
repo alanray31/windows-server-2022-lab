@@ -3,7 +3,7 @@
 
 aws_region   = "us-east-1"
 name_prefix  = "ucertify-ws22"
-domain_name  = "corp.example"
+domain_name  = "corp.internal"
 netbios_name = "CORP"
 
 create_member_server  = true

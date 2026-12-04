@@ -11,13 +11,17 @@ New-Item -ItemType Directory -Path $Root -Force | Out-Null
 
 if (Test-Path $Done) { exit 0 }
 
-function Save-LabFile([string]$Path, [string]$Data) {
-    New-Item -ItemType Directory -Path (Split-Path $Path) -Force | Out-Null
-    $Source = [IO.MemoryStream]::new([Convert]::FromBase64String($Data))
-    $Gzip = [IO.Compression.GZipStream]::new($Source, [IO.Compression.CompressionMode]::Decompress)
-    $Target = [IO.File]::Create($Path)
-    try { $Gzip.CopyTo($Target) }
-    finally { $Target.Dispose(); $Gzip.Dispose() }
+function Save-Download([string]$Url, [string]$Path) {
+    for ($Attempt = 1; $Attempt -le 3; $Attempt++) {
+        try {
+            Invoke-WebRequest $Url -OutFile $Path -UseBasicParsing -TimeoutSec 300
+            return
+        }
+        catch {
+            if ($Attempt -eq 3) { throw }
+            Start-Sleep -Seconds 15
+        }
+    }
 }
 
 Start-Transcript -Path (Join-Path $Root 'setup.log') -Append | Out-Null
@@ -28,7 +32,7 @@ try {
 
     # PHP needs this Microsoft runtime. Check its signature before running it.
     $Runtime = Join-Path $Root 'vc_redist.x64.exe'
-    Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $Runtime -UseBasicParsing
+    Save-Download 'https://aka.ms/vs/17/release/vc_redist.x64.exe' $Runtime
     $Signature = Get-AuthenticodeSignature $Runtime
     if ($Signature.Status -ne 'Valid' -or $Signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
         throw 'The Visual C++ runtime signature is not valid.'
@@ -36,10 +40,18 @@ try {
     $Install = Start-Process $Runtime -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
     if ($Install.ExitCode -notin 0, 1638, 3010) { throw "The runtime installer returned $($Install.ExitCode)." }
 
+    # 3010 means Windows must restart. Restart only once, then setup continues.
+    $Restarted = Join-Path $Root 'runtime-restart.txt'
+    if ($Install.ExitCode -eq 3010 -and -not (Test-Path $Restarted)) {
+        Set-Content -Path $Restarted -Value (Get-Date -Format o)
+        Restart-Computer -Force
+        exit 0
+    }
+
     # Check PHP's official SHA-256 checksum before unpacking it.
     if (-not (Test-Path "$Php\php-cgi.exe")) {
         $Zip = Join-Path $Root 'php.zip'
-        Invoke-WebRequest '${php_url}' -OutFile $Zip -UseBasicParsing
+        Save-Download '${php_url}' $Zip
         if ((Get-FileHash $Zip -Algorithm SHA256).Hash -ne '${php_sha256}') { throw 'The PHP checksum does not match.' }
         Expand-Archive $Zip -DestinationPath $Php -Force
     }
@@ -52,11 +64,11 @@ fastcgi.impersonate = 0
 extension_dir = "C:\PHP\ext"
 extension = mbstring
 extension = pdo_sqlite
-open_basedir = "C:\LabSite"
+open_basedir = "C:\LabSite;S:\data"
 expose_php = Off
 display_errors = Off
 log_errors = On
-error_log = "C:\LabSite\data\php-errors.log"
+error_log = "C:\LabSite\logs\php-errors.log"
 file_uploads = Off
 allow_url_fopen = Off
 post_max_size = 16K
@@ -66,10 +78,16 @@ disable_functions = exec,passthru,shell_exec,system,proc_open,popen
 '@
     (Get-Content "$Php\php.ini-production" -Raw) + $Settings | Set-Content "$Php\php.ini" -Encoding ascii
 
-%{ for path, data in files ~}
-    Save-LabFile '${path}' '${data}'
-%{ endfor ~}
-    New-Item -ItemType Directory -Path "$Site\data" -Force | Out-Null
+    $Source = [IO.MemoryStream]::new([Convert]::FromBase64String('${files}'))
+    $Gzip = [IO.Compression.GZipStream]::new($Source, [IO.Compression.CompressionMode]::Decompress)
+    $Files = [IO.StreamReader]::new($Gzip).ReadToEnd() | ConvertFrom-Json
+    foreach ($File in $Files.PSObject.Properties) {
+        $Path = Join-Path $Site $File.Name
+        New-Item -ItemType Directory -Path (Split-Path $Path) -Force | Out-Null
+        [IO.File]::WriteAllText($Path, $File.Value)
+    }
+    New-Item -ItemType Directory -Path "$Site\logs" -Force | Out-Null
+    & "$Site\setup\data-disk.ps1" -VolumeId '${data_volume_id}'
 
     Import-Module WebAdministration
     if (-not (Test-Path 'IIS:\AppPools\LabSite')) { New-WebAppPool -Name 'LabSite' | Out-Null }
@@ -77,11 +95,14 @@ disable_functions = exec,passthru,shell_exec,system,proc_open,popen
     Set-ItemProperty 'IIS:\Sites\Default Web Site' -Name applicationPool -Value 'LabSite'
     Set-ItemProperty 'IIS:\Sites\Default Web Site' -Name physicalPath -Value "$Site\public"
 
-    # The site can read its own files, but can change only its data folder.
+    # The site can read its own files, but can change only its data and log folders. Logs stay
+    # off the data disk, so they cannot fill it.
     icacls.exe $Site /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 'IIS AppPool\LabSite:(OI)(CI)RX' 'IUSR:(OI)(CI)RX' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not set the site permissions.' }
-    icacls.exe "$Site\data" /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 'IIS AppPool\LabSite:(OI)(CI)M' | Out-Null
+    icacls.exe 'S:\data' /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 'IIS AppPool\LabSite:(OI)(CI)M' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not set the data permissions.' }
+    icacls.exe "$Site\logs" /grant:r 'IIS AppPool\LabSite:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set the log permissions.' }
 
     $Cgi = "$Php\php-cgi.exe"
     $Server = 'MACHINE/WEBROOT/APPHOST'
