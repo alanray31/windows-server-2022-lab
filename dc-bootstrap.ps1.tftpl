@@ -125,9 +125,7 @@ try {
                     New-ADUser @JoinUser
                 }
                 elseif (-not $User.Enabled) {
-                    # Finish creating the account if an earlier attempt stopped partway.
-                    Set-ADAccountPassword $User -Reset -NewPassword $JoinPassword -Server localhost
-                    Enable-ADAccount $User -Server localhost
+                    throw 'The existing labjoin account is disabled. Refusing to re-enable it.'
                 }
                 $Ready = $true
             }

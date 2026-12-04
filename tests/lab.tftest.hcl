@@ -92,6 +92,11 @@ run "setup_scripts_use_the_settings" {
     strcontains(i.user_data, "<persist>true</persist>") && !strcontains(i.user_data, "FromBase64String")])
     error_message = "Scripts must run again after a restart and must not contain passwords."
   }
+
+  assert {
+    condition     = strcontains(aws_instance.dc.user_data, "Refusing to re-enable it") && !strcontains(aws_instance.dc.user_data, "Enable-ADAccount")
+    error_message = "DC01 must not silently re-enable a disabled domain-join account."
+  }
 }
 
 run "public_site_is_isolated" {
