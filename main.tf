@@ -115,8 +115,8 @@ resource "aws_instance" "member" {
 resource "aws_ec2_instance_state" "server" {
   for_each = merge(
     { dc = aws_instance.dc.id },
-    { for i in aws_instance.member : "member" => i.id },
-    { for name, i in aws_instance.web : name => i.id },
+    var.create_member_server ? { member = aws_instance.member[0].id } : {},
+    { for name in keys(local.site) : name => aws_instance.web[name].id },
   )
 
   instance_id = each.value
