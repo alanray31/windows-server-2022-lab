@@ -9,8 +9,7 @@ uCertify's *Mastering Windows Server 2022*.
 > prices in the [AWS Pricing Calculator](https://calculator.aws/) first, and delete the lab when you finish.
 
 This is an independent study project. It is not from or endorsed by uCertify, Microsoft, or AWS, and it
-contains no uCertify lessons, labs, or answers. It does not show that any course work was completed.
-[Claude Code](https://claude.com/claude-code) helped write it, and the commit history shows where.
+contains no uCertify lessons, labs, or answers
 
 ## Status
 
