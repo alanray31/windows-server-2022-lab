@@ -5,9 +5,10 @@ $Root = Split-Path $PSScriptRoot -Parent
 $Failed = $false
 $Files = @(Get-ChildItem (Join-Path $Root 'labs') -Filter *.ps1) +
     @(Get-ChildItem $PSScriptRoot -Filter *.ps1) +
+    @(Get-ChildItem (Join-Path $Root 'site/setup') -Filter *.ps1) +
     @(Get-ChildItem $Root -Filter *.ps1.tftpl)
 
-if ($Files.Count -lt 11) { throw 'Some scripts are missing.' }
+if ($Files.Count -lt 12) { throw 'Some scripts are missing.' }
 
 foreach ($File in $Files) {
     $Text = Get-Content $File.FullName -Raw

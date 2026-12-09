@@ -10,7 +10,8 @@ const NOTICES = [
     'invalid' => 'Please check your entry and try again.',
     'expired' => 'The page expired. Please try again. Cookies must be turned on.',
     'limit' => 'Too many entries. Please wait a few minutes and try again.',
-    'full' => 'New messages are paused while the waiting ones are reviewed.',
+    'full' => 'The guestbook is not accepting new messages right now.',
+    'closed' => 'The poll is full, so it cannot accept new voters.',
 ];
 
 function h(string $text): string
@@ -56,13 +57,10 @@ try {
         if (($_POST['website'] ?? '') !== '') {
             finish('thanks');
         }
-        if (!within_limits(visitor_address())) {
-            finish('limit');
-        }
         if (($_POST['action'] ?? '') === 'vote') {
-            finish(save_vote(sign("vote:$visitor"), $_POST['choice'] ?? null) ? 'voted' : 'invalid');
+            finish(save_vote($visitor, $_POST['choice'] ?? null, visitor_address()));
         }
-        finish(save_message($_POST['name'] ?? null, $_POST['message'] ?? null));
+        finish(save_message($visitor, $_POST['name'] ?? null, $_POST['message'] ?? null, visitor_address()));
     }
 
     if (!$known) {
@@ -151,7 +149,7 @@ header('Content-Type: text/html; charset=utf-8');
 </section>
 
 <footer class="small">The site uses one cookie for voting and form security. Its database does not store IP
-addresses. Votes and messages are deleted when the lab is deleted.</footer>
+addresses. Votes and messages are kept when the lab is rebuilt.</footer>
 </main>
 </body>
 </html>

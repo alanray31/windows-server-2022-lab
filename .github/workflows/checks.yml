@@ -31,6 +31,11 @@ jobs:
           terraform validate
       - name: Run Terraform tests with a mock AWS provider
         run: terraform test
+      - name: Check the separate database
+        run: |
+          terraform -chdir=data init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=data validate
+          terraform -chdir=data test
       - name: Test the PHP site
         run: |
           php --version | head -1

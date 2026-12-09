@@ -6,7 +6,18 @@ $Root = 'C:\Lab'
 $Done = Join-Path $Root 'setup-complete.txt'
 New-Item -ItemType Directory -Path $Root -Force | Out-Null
 
-if (Test-Path $Done) { exit 0 }
+# Also sends progress to the EC2 console log, which works without Session Manager.
+# Never pass a password to this function.
+function Write-Status([string]$Text) {
+    Write-Output $Text
+    try {
+        $Port = [System.IO.Ports.SerialPort]::new('COM1', 115200)
+        $Port.Open()
+        $Port.WriteLine("LAB: $Text")
+        $Port.Close()
+    }
+    catch { Write-Output 'The EC2 console log is not available.' }
+}
 
 function Get-LabPassword([string]$Name) {
     $Value = (Get-SSMParameter -Name "${parameter_prefix}/$Name" -WithDecryption $true -Region '${region}').Value
@@ -20,13 +31,59 @@ $Restart = $false
 try {
     $IsDomainController = (Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4
 
-    if (-not $IsDomainController -and $env:COMPUTERNAME -ne 'DC01') {
-        Write-Output 'Step 1: renaming the server to DC01.'
+    # A domain controller uses its own DNS. At startup, the Systems Manager agent can start
+    # before DNS works, then stop trying. Wait for DNS, then restart the agent.
+    if ($IsDomainController) {
+        $Connected = $false
+        for ($Attempt = 1; $Attempt -le 60 -and -not $Connected; $Attempt++) {
+            try {
+                # Send lookups outside the domain to the VPC's DNS server.
+                Set-DnsServerForwarder -IPAddress '${dns_resolver}'
+                Resolve-DnsName 'ssm.${region}.amazonaws.com' -Server 127.0.0.1 -DnsOnly | Out-Null
+                Restart-Service AmazonSSMAgent -Force
+                $Connected = $true
+                Write-Status 'DNS works. Restarted the Systems Manager agent.'
+            }
+            catch {
+                if ($Attempt % 6 -eq 1) { Write-Status "Waiting for DNS: $($_.Exception.Message)" }
+                Start-Sleep -Seconds 10
+            }
+        }
+
+        if (-not $Connected) { throw 'DNS or the Systems Manager agent was not ready.' }
+
+        # Other servers need these records to find the domain. Setup is not complete until they work.
+        $Found = $false
+        for ($Attempt = 1; $Attempt -le 80 -and -not $Found; $Attempt++) {
+            try {
+                Get-ADDomain -Server localhost | Out-Null
+                Register-DnsClient
+                nltest.exe /dsregdns | Out-Null
+                Start-Sleep -Seconds 5
+                Clear-DnsClientCache
+                Resolve-DnsName '_ldap._tcp.dc._msdcs.${domain_name}' -Type SRV -Server 127.0.0.1 -DnsOnly | Out-Null
+                Resolve-DnsName 'dc01.${domain_name}' -Type A -Server 127.0.0.1 -DnsOnly | Out-Null
+                $Found = $true
+                Write-Status 'The domain can be found in DNS.'
+            }
+            catch {
+                if ($Attempt % 4 -eq 1) { Write-Status ('Checking domain DNS, attempt {0}: {1}' -f $Attempt, $_.Exception.Message) }
+                Start-Sleep -Seconds 10
+            }
+        }
+        if (-not $Found) { throw 'The domain could not be found in DNS.' }
+    }
+
+    if (Test-Path $Done) {
+        Write-Status 'DC01 setup was already complete.'
+    }
+    elseif (-not $IsDomainController -and $env:COMPUTERNAME -ne 'DC01') {
+        Write-Status 'Step 1: renaming the server to DC01.'
         Rename-Computer -NewName 'DC01' -Force
         $Restart = $true
     }
     elseif (-not $IsDomainController) {
-        Write-Output 'Step 2: creating the forest.'
+        Write-Status 'Step 2: creating the forest.'
         Set-LocalUser -Name 'Administrator' -Password (Get-LabPassword 'domain-admin')
         Install-WindowsFeature AD-Domain-Services -IncludeManagementTools | Out-Null
 
@@ -39,39 +96,57 @@ try {
             Force                         = $true
         }
         Install-ADDSForest @Forest | Out-Null
+        Write-Status 'The forest was created.'
         $Restart = $true
     }
     else {
-        Write-Output 'Step 3: waiting for Active Directory.'
-        $Domain = $null
-        for ($Attempt = 1; $Attempt -le 40 -and -not $Domain; $Attempt++) {
-            try { $Domain = Get-ADDomain -Server localhost }
-            catch { Start-Sleep -Seconds 15 }
-        }
-        if (-not $Domain) { throw 'Active Directory was not ready after 10 minutes.' }
+        Write-Status 'Step 3: creating the join account.'
+        # Get the password before retrying, so a permission error stops setup right away.
+        $JoinPassword = Get-LabPassword 'domain-join'
+        $Ready = $false
+        $Problem = ''
 
-        # Send lookups outside the domain to the VPC's DNS server.
-        Set-DnsServerForwarder -IPAddress '${dns_resolver}'
+        # Active Directory services become ready at different times, so retry the whole step.
+        for ($Attempt = 1; $Attempt -le 80 -and -not $Ready; $Attempt++) {
+            try {
+                Get-ADDomain -Server localhost | Out-Null
 
-        # A standard account, used only to join MEMBER01 to the domain.
-        if (-not (Get-ADUser -Filter "SamAccountName -eq 'labjoin'" -Server localhost)) {
-            $JoinUser = @{
-                Name            = 'labjoin'
-                SamAccountName  = 'labjoin'
-                Description     = 'Joins the member server to the domain'
-                AccountPassword = Get-LabPassword 'domain-join'
-                Enabled         = $true
-                Server          = 'localhost'
+                # A standard account, used only to join MEMBER01 to the domain.
+                $User = Get-ADUser -Filter "SamAccountName -eq 'labjoin'" -Server localhost
+                if (-not $User) {
+                    $JoinUser = @{
+                        Name            = 'labjoin'
+                        SamAccountName  = 'labjoin'
+                        Description     = 'Joins the member server to the domain'
+                        AccountPassword = $JoinPassword
+                        Enabled         = $true
+                        Server          = 'localhost'
+                    }
+                    New-ADUser @JoinUser
+                }
+                elseif (-not $User.Enabled) {
+                    throw 'The existing labjoin account is disabled. Refusing to re-enable it.'
+                }
+                $Ready = $true
             }
-            New-ADUser @JoinUser
+            catch {
+                # Retry only while Active Directory is starting. Error 8208 means it cannot
+                # assign an ID to a new account yet. Any other error stops setup.
+                $Starting = $_.Exception.GetType().Name -in 'ADServerDownException', 'TimeoutException'
+                if (-not $Starting -and $_.Exception.ErrorCode -ne 8208) { throw }
+                $Problem = $_.Exception.Message
+                if ($Attempt % 4 -eq 1) { Write-Status ('Attempt {0}: {1}' -f $Attempt, $Problem) }
+                Start-Sleep -Seconds 15
+            }
         }
+        if (-not $Ready) { throw "The join account was not ready. Last error: $Problem" }
 
         Set-Content -Path $Done -Value (Get-Date -Format o)
-        Write-Output 'DC01 setup is complete.'
+        Write-Status 'DC01 setup is complete.'
     }
 }
 catch {
-    Write-Output "Setup failed. It will try again at the next start. $_"
+    Write-Status "Setup failed. It will try again at the next start. $($_.Exception.Message)"
     throw
 }
 finally {
