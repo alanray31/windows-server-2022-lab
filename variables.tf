@@ -1,7 +1,12 @@
 variable "aws_region" {
-  description = "AWS region for the lab."
+  description = "US AWS region for the lab."
   type        = string
   default     = "us-east-1"
+
+  validation {
+    condition     = contains(["us-east-1", "us-east-2", "us-west-1", "us-west-2"], var.aws_region)
+    error_message = "Use a US region: us-east-1, us-east-2, us-west-1, or us-west-2."
+  }
 }
 
 variable "name_prefix" {
@@ -21,8 +26,8 @@ variable "vpc_cidr" {
   default     = "10.20.0.0/16"
 
   validation {
-    condition     = can(cidrhost(var.vpc_cidr, 2))
-    error_message = "vpc_cidr must be a valid IPv4 CIDR."
+    condition     = can(cidrhost(var.vpc_cidr, 2)) && can(regex("^[0-9.]+/(1[6-9]|2[0-4])$", var.vpc_cidr))
+    error_message = "vpc_cidr must be a valid IPv4 CIDR from /16 to /24."
   }
 }
 
@@ -52,11 +57,22 @@ variable "member_server_private_ip" {
 variable "domain_name" {
   description = "DNS name for the new AD forest."
   type        = string
-  default     = "corp.example"
+  default     = "corp.internal"
 
   validation {
     condition     = can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9]$", var.domain_name))
-    error_message = "Use a lowercase domain name with at least two parts, such as corp.example."
+    error_message = "Use a lowercase domain name with at least two parts, such as corp.internal."
+  }
+
+  # Windows Server 2022 DNS returned error 123 (invalid name) for .example zones.
+  validation {
+    condition     = !endswith(var.domain_name, ".example")
+    error_message = "Windows DNS cannot create .example zones. Use a name such as corp.internal."
+  }
+
+  validation {
+    condition     = length(var.domain_name) <= 64 && alltrue([for part in split(".", var.domain_name) : length(part) <= 63])
+    error_message = "Use 64 characters or fewer in total, and 63 or fewer in each part."
   }
 }
 

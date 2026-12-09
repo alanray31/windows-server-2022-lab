@@ -7,16 +7,34 @@ locals {
   php_version = "8.5.13"
   php_sha256  = "4ae6c72bc0ca4f6b8f3e9b107874bae0135699f3aabe6c26a1f6103d040eea97"
 
-  site_files = {
-    for name in ["public/index.php", "public/style.css", "public/web.config", "app/lib.php", "app/moderate.php"] :
-    "C:\\LabSite\\${replace(name, "/", "\\")}" => base64gzip(file("${path.module}/site/${name}"))
-  }
+  # Compressed together to keep the startup script under its size limit.
+  site_files = base64gzip(jsonencode({
+    for name in ["public/index.php", "public/style.css", "public/web.config", "app/lib.php", "app/moderate.php", "setup/data-disk.ps1"] :
+    name => file("${path.module}/site/${name}")
+  }))
 
   web_user_data = templatefile("${path.module}/web-bootstrap.ps1.tftpl", {
-    files      = local.site_files
-    php_sha256 = local.php_sha256
-    php_url    = "https://windows.php.net/downloads/releases/archives/php-${local.php_version}-nts-Win32-vs17-x64.zip"
+    data_volume_id = var.create_public_site ? data.aws_ebs_volume.site["web"].id : ""
+    files          = local.site_files
+    php_sha256     = local.php_sha256
+    php_url        = "https://windows.php.net/downloads/releases/archives/php-${local.php_version}-nts-Win32-vs17-x64.zip"
   })
+}
+
+# Created separately by "scripts/lab.sh data-build". This only looks it up, so building or
+# destroying the lab cannot delete it.
+data "aws_ebs_volume" "site" {
+  for_each = local.site
+
+  filter {
+    name   = "tag:Name"
+    values = ["${var.name_prefix}-site-data"]
+  }
+
+  filter {
+    name   = "tag:Project"
+    values = ["Shasta-UCertify-Windows-Server-Lab-Data"]
+  }
 }
 
 data "aws_ec2_managed_prefix_list" "cloudfront" {
@@ -80,7 +98,9 @@ resource "aws_instance" "web" {
   # Setup needs internet access before the fixed address is attached.
   associate_public_ip_address = true
 
-  user_data = local.web_user_data
+  # Changing the site or its setup replaces this server. The separate database is kept.
+  user_data                   = local.web_user_data
+  user_data_replace_on_change = true
 
   root_block_device {
     volume_size           = 50
@@ -113,6 +133,17 @@ resource "aws_instance" "web" {
     aws_iam_role_policy.server,
     aws_route_table_association.public,
   ]
+}
+
+# Connects the disk. Before disconnecting it, Terraform stops the server so Windows can
+# finish saving.
+resource "aws_volume_attachment" "site" {
+  for_each = local.site
+
+  device_name                    = "xvdf"
+  instance_id                    = aws_instance.web[each.key].id
+  volume_id                      = data.aws_ebs_volume.site[each.key].id
+  stop_instance_before_detaching = true
 }
 
 # A fixed address, so CloudFront can still reach the server after it stops and starts.

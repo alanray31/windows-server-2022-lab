@@ -1,12 +1,23 @@
 <powershell>
-# Renames the server to MEMBER01 and joins it to the domain. This runs at every start
-# until the server has joined.
+# Renames the server to MEMBER01 and joins it to the domain. This runs at every start, but
+# joins the domain only if needed.
 $ErrorActionPreference = 'Stop'
 $Root = 'C:\Lab'
 $Done = Join-Path $Root 'setup-complete.txt'
 New-Item -ItemType Directory -Path $Root -Force | Out-Null
 
-if (Test-Path $Done) { exit 0 }
+# Also sends progress to the EC2 console log, which works without Session Manager.
+# Never pass a password to this function.
+function Write-Status([string]$Text) {
+    Write-Output $Text
+    try {
+        $Port = [System.IO.Ports.SerialPort]::new('COM1', 115200)
+        $Port.Open()
+        $Port.WriteLine("LAB: $Text")
+        $Port.Close()
+    }
+    catch { Write-Output 'The EC2 console log is not available.' }
+}
 
 function Get-LabPassword([string]$Name) {
     $Value = (Get-SSMParameter -Name "${parameter_prefix}/$Name" -WithDecryption $true -Region '${region}').Value
@@ -19,31 +30,65 @@ $Restart = $false
 
 try {
     if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
-        Set-Content -Path $Done -Value (Get-Date -Format o)
-        Write-Output 'MEMBER01 setup is complete.'
+        # MEMBER01 uses DC01 for DNS, which may still be starting. Wait for DNS, then restart
+        # the Systems Manager agent in case it stopped trying.
+        $Connected = $false
+        for ($Attempt = 1; $Attempt -le 60 -and -not $Connected; $Attempt++) {
+            try {
+                Resolve-DnsName 'ssm.${region}.amazonaws.com' -DnsOnly | Out-Null
+                Restart-Service AmazonSSMAgent -Force
+                $Connected = $true
+                Write-Status 'DNS works. Restarted the Systems Manager agent.'
+            }
+            catch {
+                if ($Attempt % 6 -eq 1) { Write-Status "Waiting for DNS: $($_.Exception.Message)" }
+                Start-Sleep -Seconds 10
+            }
+        }
+
+        if (-not $Connected) { throw 'DNS or the Systems Manager agent was not ready.' }
+        if (-not (Test-Path $Done)) { Set-Content -Path $Done -Value (Get-Date -Format o) }
+        Write-Status 'MEMBER01 setup is complete.'
     }
     else {
-        # Get the passwords before changing DNS, in case DC01 is not ready.
+        $Adapter = Get-NetAdapter | Where-Object Status -EQ 'Up' | Select-Object -First 1
+        if (-not $Adapter) { throw 'No active network adapter was found.' }
+
+        # An earlier attempt may have switched DNS to DC01. Switch it back to AWS's DNS to get
+        # the passwords.
+        Write-Status 'Getting this server''s passwords.'
+        Set-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex -ResetServerAddresses
+        Clear-DnsClientCache
+        $Online = $false
+        for ($Attempt = 1; $Attempt -le 30 -and -not $Online; $Attempt++) {
+            try {
+                Resolve-DnsName 'ssm.${region}.amazonaws.com' -DnsOnly | Out-Null
+                $Online = $true
+            }
+            catch { Start-Sleep -Seconds 10 }
+        }
+        if (-not $Online) { throw 'AWS could not be found in DNS.' }
+        try { Restart-Service AmazonSSMAgent -Force }
+        catch { Write-Status 'The Systems Manager agent will start after setup.' }
         $AdminPassword = Get-LabPassword 'member-admin'
         $JoinPassword = Get-LabPassword 'domain-join'
         Set-LocalUser -Name 'Administrator' -Password $AdminPassword
 
-        $Adapter = Get-NetAdapter | Where-Object Status -EQ 'Up' | Select-Object -First 1
-        if (-not $Adapter) { throw 'No active network adapter was found.' }
-
         $Credential = [System.Management.Automation.PSCredential]::new('${netbios_name}\labjoin', $JoinPassword)
         $Joined = $false
 
-        # DC01 restarts twice during setup, so keep trying for about 45 minutes.
+        # DC01 restarts twice during setup, so keep trying for at least 45 minutes.
         for ($Attempt = 1; $Attempt -le 90 -and -not $Joined; $Attempt++) {
             try {
                 Resolve-DnsName -Name '_ldap._tcp.dc._msdcs.${domain_name}' -Type SRV -Server '${domain_controller_ip}' -DnsOnly | Out-Null
                 Set-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex -ServerAddresses '${domain_controller_ip}'
+                Clear-DnsClientCache
                 Add-Computer -DomainName '${domain_name}' -NewName 'MEMBER01' -Credential $Credential -Force
                 $Joined = $true
+                Write-Status 'MEMBER01 joined the domain. Restarting.'
             }
             catch {
-                Write-Output ('Attempt {0}: the domain is not ready. {1}' -f $Attempt, $_.Exception.Message)
+                if ($Attempt % 4 -eq 1) { Write-Status ('Attempt {0}: {1}' -f $Attempt, $_.Exception.Message) }
                 Start-Sleep -Seconds 30
             }
         }
@@ -52,7 +97,7 @@ try {
     }
 }
 catch {
-    Write-Output "Setup failed. It will try again at the next start. $_"
+    Write-Status "Setup failed. It will try again at the next start. $($_.Exception.Message)"
     throw
 }
 finally {
