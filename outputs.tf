@@ -42,3 +42,8 @@ output "region" {
   description = "AWS region for the lab."
   value       = var.aws_region
 }
+
+output "power_state" {
+  description = "Whether the servers are set to running or stopped."
+  value       = var.power_state
+}

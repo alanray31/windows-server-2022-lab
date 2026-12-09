@@ -49,7 +49,11 @@ foreach ($User in $Users) {
             Enabled        = $false
         }
         New-ADUser @NewUser
-        Add-ADGroupMember -Identity $User.Group -Members $Sam
+    }
+    $Account = Get-ADUser -Filter "SamAccountName -eq '$Sam'"
+    if ($Account -and (Get-ADGroupMember $User.Group).SamAccountName -notcontains $Sam -and
+        $PSCmdlet.ShouldProcess($User.Group, "Add $Sam")) {
+        Add-ADGroupMember -Identity $User.Group -Members $Account
     }
 }
 

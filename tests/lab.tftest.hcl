@@ -9,6 +9,9 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
   }
+  mock_data "aws_ebs_volume" {
+    defaults = { id = "vol-0123456789abcdef0", availability_zone = "us-east-1b" }
+  }
   mock_data "aws_ec2_managed_prefix_list" {
     defaults = { id = "pl-cloudfront" }
   }
@@ -65,12 +68,12 @@ run "setup_scripts_use_the_settings" {
   command = plan
 
   variables {
-    domain_name  = "lab.example"
+    domain_name  = "lab.internal"
     netbios_name = "LAB"
   }
 
   assert {
-    condition     = strcontains(aws_instance.dc.user_data, "'lab.example'") && strcontains(aws_instance.dc.user_data, "\"/ucertify-ws22/$Name\"")
+    condition     = strcontains(aws_instance.dc.user_data, "'lab.internal'") && strcontains(aws_instance.dc.user_data, "\"/ucertify-ws22/$Name\"")
     error_message = "The DC script must use the domain and the password path."
   }
 
@@ -88,6 +91,11 @@ run "setup_scripts_use_the_settings" {
     condition = alltrue([for i in concat([aws_instance.dc], aws_instance.member) :
     strcontains(i.user_data, "<persist>true</persist>") && !strcontains(i.user_data, "FromBase64String")])
     error_message = "Scripts must run again after a restart and must not contain passwords."
+  }
+
+  assert {
+    condition     = strcontains(aws_instance.dc.user_data, "Refusing to re-enable it") && !strcontains(aws_instance.dc.user_data, "Enable-ADAccount")
+    error_message = "DC01 must not silently re-enable a disabled domain-join account."
   }
 }
 
@@ -116,14 +124,52 @@ run "public_site_is_isolated" {
   }
 
   assert {
-    condition     = length(aws_instance.web["web"].user_data) < 16384 && strcontains(aws_instance.web["web"].user_data, "'C:\\LabSite\\app\\lib.php'")
-    error_message = "The startup script must include the site and stay under 16 KB."
+    condition     = length(aws_instance.web["web"].user_data) < 16000 && strcontains(aws_instance.web["web"].user_data, local.site_files)
+    error_message = "The startup script must include the site and stay under 16,000 bytes."
   }
 
   assert {
     condition     = !strcontains(aws_instance.web["web"].user_data, "Get-SSMParameter")
     error_message = "The web server's startup script must not read passwords."
   }
+}
+
+run "database_is_separate" {
+  command = plan
+
+  assert {
+    condition     = aws_volume_attachment.site["web"].volume_id == "vol-0123456789abcdef0" && aws_volume_attachment.site["web"].stop_instance_before_detaching
+    error_message = "The lab must connect the saved disk, and stop the server before disconnecting it."
+  }
+
+  assert {
+    condition     = aws_subnet.public.availability_zone == "us-east-1b"
+    error_message = "The lab must use the same zone as the saved disk."
+  }
+
+  assert {
+    condition     = strcontains(aws_instance.web["web"].user_data, "-VolumeId 'vol-0123456789abcdef0'")
+    error_message = "Setup must use the exact disk ID."
+  }
+}
+
+run "site_changes_replace_only_the_web_server" {
+  command = plan
+
+  assert {
+    condition     = aws_instance.web["web"].user_data_replace_on_change && aws_instance.dc.user_data_replace_on_change != true
+    error_message = "Site changes must replace WEB01. Setup changes must not replace the domain controller."
+  }
+}
+
+run "rejects_regions_outside_the_us" {
+  command = plan
+
+  variables {
+    aws_region = "eu-west-1"
+  }
+
+  expect_failures = [var.aws_region]
 }
 
 run "one_rdp_address_is_allowed" {
@@ -187,6 +233,51 @@ run "rejects_unsafe_or_invalid_settings" {
     var.member_server_edition,
     var.power_state,
   ]
+}
+
+run "default_domain_works_with_windows_dns" {
+  command = plan
+
+  assert {
+    condition     = var.domain_name == "corp.internal"
+    error_message = "The default domain must be one that Windows DNS accepts."
+  }
+}
+
+run "rejects_example_domains" {
+  command = plan
+
+  variables {
+    domain_name = "corp.example"
+  }
+
+  expect_failures = [var.domain_name]
+}
+
+run "rejects_subnet_outside_vpc" {
+  command = plan
+
+  variables {
+    subnet_cidr                  = "10.99.1.0/24"
+    domain_controller_private_ip = "10.99.1.10"
+    member_server_private_ip     = "10.99.1.20"
+  }
+
+  expect_failures = [aws_subnet.public]
+}
+
+run "ignores_unused_member_address" {
+  command = plan
+
+  variables {
+    create_member_server     = false
+    member_server_private_ip = "10.20.1.10"
+  }
+
+  assert {
+    condition     = length(aws_instance.member) == 0
+    error_message = "MEMBER01 must not be created."
+  }
 }
 
 run "rejects_reserved_server_address" {
