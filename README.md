@@ -169,7 +169,7 @@ Server Core has no desktop, so signing in opens a command window. If setup fails
 ## Public PHP site
 
 Anyone with the link can vote in a poll or sign the guestbook. The site uses PHP and SQLite on IIS. **Messages
-stay hidden until you approve them.** There is no admin page. To review them:
+stay hidden until you approve them.** The guestbook has no admin page. To review messages:
 
 1. Run `terraform output -raw connect_to_web`, then run the command it shows.
 2. In that PowerShell window:
@@ -194,6 +194,33 @@ How the site is protected:
   logins, payments, or private data. Other CloudFront customers could also reach WEB01 if they knew its
   address, which could get around the visitor limit. The site-wide limits would still apply, but someone using many networks could use them up and block new
   entries for up to an hour. Stopping that would need a paid firewall such as AWS WAF.
+
+### Be Fierce NFL Predictor alerts
+
+WEB01 also runs the email alerts sign-up for be-fierce.com, at `https://alerts.be-fierce.com/alerts.php`
+(set with `site_domain_name` and `site_certificate_arn`), and an invite-only admin page at `/admin.php`.
+
+| File | Purpose |
+|---|---|
+| `site/public/alerts.php` | Sign-up, confirm, and unsubscribe pages |
+| `site/public/admin.php` | Admin sign-in and sign-up counts |
+| `site/public/alerts.css` | Extra styles for the two pages above |
+| `site/app/alerts.php` | Database, limits, mail queue, and admin accounts |
+| `site/app/outbox.php` | Command-line tool: queue pregame alerts, export mail, invite an admin |
+| `site/app/send-mail.ps1` | Scheduled task `LabSite-SendAlertMail`, every 2 minutes as SYSTEM; sends through SES with WEB01's role |
+
+**These files are not in WEB01's startup script.** Adding them would make the next build replace WEB01, and
+the startup script does not create the scheduled task. They were copied to `C:\LabSite` by hand, and this
+repository is their source. After changing one, copy it to WEB01 with Session Manager and check it with
+`C:\PHP\php.exe -l`. A rebuilt WEB01 does not have them until they are copied back. WEB01's `index.php` also has a hand-added
+"Get Be Fierce NFL Predictor email alerts" link that the startup copy does not have.
+
+To invite an admin, run `C:\PHP\php.exe C:\LabSite\app\outbox.php invite EMAIL "NAME"` on WEB01. The setup
+link works once, for 72 hours.
+
+> **Known risk:** CloudFront connects to WEB01 over HTTP, so admin passwords and sign-up email addresses
+> cross the internet unencrypted between CloudFront and WEB01. Visitors still use HTTPS. To fix it, move
+> WEB01 behind a CloudFront VPC origin (private subnet, no public address), or serve HTTPS from IIS.
 
 Turn the site off with `create_public_site = false`. On an existing lab, that deletes WEB01 but keeps the
 database. Changing the site, PHP version, or web setup makes the next build replace WEB01. The site goes
