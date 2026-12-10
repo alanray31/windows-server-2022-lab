@@ -11,6 +11,11 @@ member_server_edition = "Full" # Use "Core" for the Server Core exercises.
 
 create_public_site = true # Use false to leave out the PHP site.
 
+# Optional custom name for the public site. Create the certificate and DNS record first,
+# where the domain is managed (for be-fierce.com: the be-fierce.com repository's infra/).
+# site_domain_name     = "alerts.be-fierce.com"
+# site_certificate_arn = "arn:aws:acm:us-east-1:856551316572:certificate/..."
+
 # Set this to "stopped" when you are not using the lab. Wait until setup finishes first.
 power_state = "running"
 
