@@ -22,3 +22,14 @@ button{min-height:44px;padding:0 20px;font:inherit;font-weight:700;color:var(--o
 article{padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 article p{margin:4px 0}
 form+article,form+p{margin-top:20px}
+a{color:var(--accent)}
+.tag a{text-decoration:none}
+.notice.error{border-left-color:#c62828}
+.consent{grid-template-columns:auto 1fr;font-weight:400}
+.stats{display:flex;flex-wrap:wrap;gap:12px;padding:0;list-style:none}
+.stats li{flex:1 1 140px;padding:12px;border:1px solid var(--line);border-radius:8px}
+.stats strong{display:block;font-size:24px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}
+caption{text-align:left;margin-bottom:8px}
+th,td{padding:8px;text-align:left;border-top:1px solid var(--line);white-space:nowrap}

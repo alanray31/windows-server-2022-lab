@@ -99,6 +99,7 @@ header('Content-Type: text/html; charset=utf-8');
 <p class="tag">PHP on IIS</p>
 <h1>Windows Server 2022 Lab</h1>
 <p>This is a student project. Vote in the poll or sign the guestbook.</p>
+<p><a href="/alerts.php">Get Be Fierce NFL Predictor email alerts</a></p>
 </header>
 <?php if ($notice !== ''): ?>
 <p class="notice" role="status"><?= h($notice) ?></p>
