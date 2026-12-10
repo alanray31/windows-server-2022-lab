@@ -204,6 +204,7 @@ WEB01 also runs the email alerts sign-up for be-fierce.com, at `https://alerts.b
 |---|---|
 | `site/public/alerts.php` | Sign-up, confirm, and unsubscribe pages |
 | `site/public/admin.php` | Admin sign-in and sign-up counts |
+| `site/public/alerts.css` | Extra styles for the two pages above |
 | `site/app/alerts.php` | Database, limits, mail queue, and admin accounts |
 | `site/app/outbox.php` | Command-line tool: queue pregame alerts, export mail, invite an admin |
 | `site/app/send-mail.ps1` | Scheduled task `LabSite-SendAlertMail`, every 2 minutes as SYSTEM; sends through SES with WEB01's role |
@@ -211,7 +212,8 @@ WEB01 also runs the email alerts sign-up for be-fierce.com, at `https://alerts.b
 **These files are not in WEB01's startup script.** Adding them would make the next build replace WEB01, and
 the startup script does not create the scheduled task. They were copied to `C:\LabSite` by hand, and this
 repository is their source. After changing one, copy it to WEB01 with Session Manager and check it with
-`C:\PHP\php.exe -l`. A rebuilt WEB01 does not have them until they are copied back.
+`C:\PHP\php.exe -l`. A rebuilt WEB01 does not have them until they are copied back. WEB01's `index.php` also has a hand-added
+"Get Be Fierce NFL Predictor email alerts" link that the startup copy does not have.
 
 To invite an admin, run `C:\PHP\php.exe C:\LabSite\app\outbox.php invite EMAIL "NAME"` on WEB01. The setup
 link works once, for 72 hours.

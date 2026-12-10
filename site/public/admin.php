@@ -92,6 +92,7 @@ header('Content-Type: text/html; charset=utf-8');
 <meta name="robots" content="noindex">
 <title>Alerts admin</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/alerts.css">
 </head>
 <body>
 <main>
