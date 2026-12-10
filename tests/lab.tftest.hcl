@@ -289,3 +289,51 @@ run "rejects_reserved_server_address" {
 
   expect_failures = [aws_instance.dc]
 }
+
+run "site_uses_cloudfront_name_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_cloudfront_distribution.site["web"].aliases) == 0 && aws_cloudfront_distribution.site["web"].viewer_certificate[0].cloudfront_default_certificate
+    error_message = "Without a custom name, the site uses CloudFront's own address and certificate."
+  }
+}
+
+run "site_can_use_a_custom_name" {
+  command = plan
+
+  variables {
+    site_domain_name     = "alerts.be-fierce.com"
+    site_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.site["web"].aliases == toset(["alerts.be-fierce.com"])
+    error_message = "The custom name must be an alternate domain name."
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.site["web"].viewer_certificate[0].acm_certificate_arn == "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+    error_message = "A custom name needs its own certificate."
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.site["web"].viewer_certificate[0].ssl_support_method == "sni-only"
+    error_message = "A custom certificate must use SNI, which costs nothing extra."
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.site["web"].viewer_certificate[0].minimum_protocol_version == "TLSv1.2_2021"
+    error_message = "A custom name must require TLS 1.2 or later."
+  }
+}
+
+run "name_and_certificate_go_together" {
+  command = plan
+
+  variables {
+    site_domain_name = "alerts.be-fierce.com"
+  }
+
+  expect_failures = [var.site_certificate_arn]
+}

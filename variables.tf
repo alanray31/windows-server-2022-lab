@@ -122,6 +122,33 @@ variable "create_public_site" {
   default     = true
 }
 
+variable "site_domain_name" {
+  description = "Optional custom name for the public site, such as alerts.be-fierce.com. Its DNS record is managed where the domain lives."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.site_domain_name == null || can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.site_domain_name))
+    error_message = "Use a lower-case host name, such as alerts.be-fierce.com."
+  }
+}
+
+variable "site_certificate_arn" {
+  description = "ACM certificate in us-east-1 that covers site_domain_name. Required when site_domain_name is set."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = (var.site_certificate_arn == null) == (var.site_domain_name == null)
+    error_message = "Set site_domain_name and site_certificate_arn together."
+  }
+
+  validation {
+    condition     = var.site_certificate_arn == null || can(regex("^arn:aws:acm:us-east-1:[0-9]{12}:certificate/", var.site_certificate_arn))
+    error_message = "CloudFront needs an ACM certificate in us-east-1."
+  }
+}
+
 variable "web_server_instance_type" {
   description = "EC2 instance type for the public web server."
   type        = string

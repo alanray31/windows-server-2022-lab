@@ -168,6 +168,7 @@ resource "aws_cloudfront_distribution" "site" {
   http_version    = "http2and3"
   is_ipv6_enabled = true
   price_class     = "PriceClass_100"
+  aliases         = var.site_domain_name == null ? [] : [var.site_domain_name]
 
   origin {
     origin_id   = "iis"
@@ -200,14 +201,18 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
+  # With a custom name, the certificate must be in us-east-1 and cover that name.
   viewer_certificate {
-    cloudfront_default_certificate = true
+    cloudfront_default_certificate = var.site_domain_name == null
+    acm_certificate_arn            = var.site_certificate_arn
+    ssl_support_method             = var.site_domain_name == null ? null : "sni-only"
+    minimum_protocol_version       = var.site_domain_name == null ? "TLSv1" : "TLSv1.2_2021"
   }
 }
 
 output "site_url" {
   description = "Public site address, or null if the site is turned off. It stops working when the lab is destroyed."
-  value       = one([for d in aws_cloudfront_distribution.site : "https://${d.domain_name}"])
+  value       = one([for d in aws_cloudfront_distribution.site : "https://${coalesce(var.site_domain_name, d.domain_name)}"])
 }
 
 output "connect_to_web" {
