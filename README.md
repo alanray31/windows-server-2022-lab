@@ -77,6 +77,9 @@ flowchart LR
 | `labs/` | Practice scripts |
 | `tests/` | Terraform, PHP site, and script tests that need no AWS account |
 | `docs/evidence-checklist.md` | Blank checklist for your own work |
+| `docs/PHP-HOW-TO.md` | What the PHP site does, file by file, and how to run, test, change and deploy it |
+| `docs/RECREATE.md` | Step-by-step rebuild of the whole lab and PHP site, including the alerts pages, email task and custom address |
+| `web01-live/` | The two files that differ on the live WEB01, and fingerprints of all 12 live files |
 
 ## Review without AWS
 
@@ -209,7 +212,8 @@ WEB01 also runs the email alerts sign-up for be-fierce.com, at `https://alerts.b
 | `site/app/outbox.php` | Command-line tool: queue pregame alerts, export mail, invite an admin |
 | `site/app/send-mail.ps1` | Scheduled task `LabSite-SendAlertMail`, every 2 minutes as SYSTEM; sends through SES with WEB01's role |
 
-**These files are not in WEB01's startup script.** Adding them would make the next build replace WEB01, and
+**These files are not in WEB01's startup script.** [docs/RECREATE.md](docs/RECREATE.md), step 8, installs them
+and creates the scheduled task after a rebuild. Adding them would make the next build replace WEB01, and
 the startup script does not create the scheduled task. They were copied to `C:\LabSite` by hand, and this
 repository is their source. After changing one, copy it to WEB01 with Session Manager and check it with
 `C:\PHP\php.exe -l`. A rebuilt WEB01 does not have them until they are copied back. WEB01's `index.php` also has a hand-added
