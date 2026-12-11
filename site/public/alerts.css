@@ -10,3 +10,12 @@ a{color:var(--accent)}
 table{width:100%;border-collapse:collapse;font-size:15px}
 caption{text-align:left;margin-bottom:8px}
 th,td{padding:8px;text-align:left;border-top:1px solid var(--line);white-space:nowrap}
+/* BE•FIERCE theme: homepage colors with the Fierce Sports logo fixed behind the page. */
+:root{color-scheme:dark;--page:#171217;--panel:rgba(29,22,29,.86);--text:#f5f1eb;--soft:#c9bcc0;--accent:#d6a77f;--on-accent:#171217;--line:rgba(184,134,98,.28)}
+html{background:#171217}
+body{background:transparent;position:relative;isolation:isolate}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:linear-gradient(180deg,rgba(23,18,23,.80),rgba(23,18,23,.92)),url("https://be-fierce.com/assets/fierce-sports-bg.jpg") center 40%/min(760px,94vw) auto no-repeat,#0c080c}
+section,.notice{backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+h1,h2{font-family:Georgia,"Times New Roman",serif}
+input:not([type=radio]),textarea{background:rgba(12,8,12,.7)}
