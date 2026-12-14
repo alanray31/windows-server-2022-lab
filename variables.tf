@@ -150,9 +150,9 @@ variable "site_certificate_arn" {
 }
 
 variable "web_server_instance_type" {
-  description = "EC2 instance type for the public web server."
+  description = "EC2 instance type for the public web server. A small site runs on 2 GB; use t3a.medium if it is slow."
   type        = string
-  default     = "t3.medium"
+  default     = "t3a.small"
 }
 
 variable "power_state" {
@@ -167,13 +167,64 @@ variable "power_state" {
 }
 
 variable "domain_controller_instance_type" {
-  description = "EC2 instance type for the domain controller."
+  description = "EC2 instance type for the domain controller. A lab domain needs about 4 GB."
   type        = string
-  default     = "t3.large"
+  default     = "t3a.medium"
 }
 
 variable "member_server_instance_type" {
   description = "EC2 instance type for the member server."
   type        = string
-  default     = "t3.medium"
+  default     = "t3a.medium"
+}
+
+variable "root_volume_size_gb" {
+  description = "Size of each server's Windows disk, in GB. Windows Server 2022 needs at least 30. A smaller size takes effect only when a server is rebuilt, because AWS cannot shrink a disk."
+  type        = number
+  default     = 40
+
+  validation {
+    condition     = var.root_volume_size_gb >= 30 && var.root_volume_size_gb <= 200 && floor(var.root_volume_size_gb) == var.root_volume_size_gb
+    error_message = "Use a whole number of GB from 30 to 200."
+  }
+}
+
+variable "schedule_enabled" {
+  description = "Start and stop the domain servers on a schedule, so they run only during study hours. The public web server is left alone unless schedule_web_server is true."
+  type        = bool
+  default     = true
+}
+
+variable "schedule_timezone" {
+  description = "Time zone for the schedule."
+  type        = string
+  default     = "America/Boise"
+}
+
+variable "schedule_start" {
+  description = "When to start the scheduled servers, as an EventBridge Scheduler cron: minutes hours day-of-month month day-of-week year."
+  type        = string
+  default     = "cron(0 7 ? * MON-FRI *)"
+
+  validation {
+    condition     = can(regex("^cron\\(\\S+ \\S+ \\S+ \\S+ \\S+ \\S+\\)$", var.schedule_start))
+    error_message = "Use an EventBridge Scheduler cron, such as cron(0 7 ? * MON-FRI *)."
+  }
+}
+
+variable "schedule_stop" {
+  description = "When to stop the scheduled servers. Runs every night, so a server you start by hand is stopped too."
+  type        = string
+  default     = "cron(0 22 ? * * *)"
+
+  validation {
+    condition     = can(regex("^cron\\(\\S+ \\S+ \\S+ \\S+ \\S+ \\S+\\)$", var.schedule_stop))
+    error_message = "Use an EventBridge Scheduler cron, such as cron(0 22 ? * * *)."
+  }
+}
+
+variable "schedule_web_server" {
+  description = "Also start and stop the public web server on the schedule. The public site is offline while it is stopped."
+  type        = bool
+  default     = false
 }

@@ -18,6 +18,10 @@ mock_provider "aws" {
   mock_data "aws_ssm_parameter" {
     defaults = { value = "ami-0123456789abcdef0" }
   }
+  # The schedule checks that its role is a real ARN.
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::123456789012:role/mock-role" }
+  }
 }
 
 run "defaults_are_safe" {
@@ -35,8 +39,8 @@ run "defaults_are_safe" {
   }
 
   assert {
-    condition     = length(aws_instance.member) == 1 && length(aws_instance.web) == 1 && length(aws_ec2_instance_state.server) == 3
-    error_message = "The default lab has three servers."
+    condition     = length(aws_instance.member) == 1 && length(aws_instance.web) == 1 && toset(keys(aws_ec2_instance_state.server)) == toset(["web"])
+    error_message = "The default lab has three servers. The schedule controls the domain servers; Terraform controls the web server."
   }
 
   assert {
@@ -195,6 +199,7 @@ run "server_core_dc_only_and_stopped" {
     create_public_site    = false
     member_server_edition = "Core"
     power_state           = "stopped"
+    schedule_enabled      = false
   }
 
   assert {
@@ -336,4 +341,97 @@ run "name_and_certificate_go_together" {
   }
 
   expect_failures = [var.site_certificate_arn]
+}
+
+run "schedule_runs_only_the_domain_servers_by_default" {
+  # Instance IDs exist only after an apply. The mock provider creates nothing.
+  command = apply
+
+  assert {
+    condition     = toset(keys(aws_scheduler_schedule.lab)) == toset(["start", "stop"]) && aws_scheduler_schedule.lab["start"].schedule_expression_timezone == "America/Boise"
+    error_message = "The default lab starts and stops on a schedule in Boise time."
+  }
+
+  assert {
+    condition     = toset(keys(local.scheduled_servers)) == toset(["dc", "member"])
+    error_message = "By default the schedule must leave the public web server running."
+  }
+
+  assert {
+    condition = alltrue([for s in aws_scheduler_schedule.lab :
+    endswith(s.target[0].arn, "Instances") && length(jsondecode(s.target[0].input).InstanceIds) == 2])
+    error_message = "Each schedule must start or stop exactly the two domain servers."
+  }
+}
+
+run "schedule_role_can_only_start_and_stop_lab_servers" {
+  command = apply
+
+  assert {
+    condition = (
+      toset(jsondecode(aws_iam_role_policy.scheduler[0].policy).Statement[0].Action) == toset(["ec2:StartInstances", "ec2:StopInstances"]) &&
+      alltrue([for r in jsondecode(aws_iam_role_policy.scheduler[0].policy).Statement[0].Resource : r != "*" && strcontains(r, ":instance/")])
+    )
+    error_message = "The schedule may only start and stop the lab's own servers."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.scheduler[0].assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceAccount"] == "123456789012"
+    error_message = "Only this account's schedules may use the role."
+  }
+}
+
+run "schedule_can_include_the_web_server" {
+  command = plan
+
+  variables {
+    schedule_web_server = true
+  }
+
+  assert {
+    condition     = toset(keys(local.scheduled_servers)) == toset(["dc", "member", "web"]) && length(aws_ec2_instance_state.server) == 0
+    error_message = "With schedule_web_server, the schedule controls all three servers."
+  }
+}
+
+run "schedule_can_be_turned_off" {
+  command = plan
+
+  variables {
+    schedule_enabled = false
+  }
+
+  assert {
+    condition     = length(aws_scheduler_schedule.lab) == 0 && length(aws_iam_role.scheduler) == 0 && length(aws_ec2_instance_state.server) == 3
+    error_message = "Without the schedule, Terraform controls all three servers and creates no schedule."
+  }
+}
+
+run "lower_cost_defaults" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_instance.dc.instance_type == "t3a.medium" && aws_instance.member[0].instance_type == "t3a.medium" &&
+      aws_instance.web["web"].instance_type == "t3a.small" &&
+      alltrue([for i in concat([aws_instance.dc], aws_instance.member, values(aws_instance.web)) : i.root_block_device[0].volume_size == 40])
+    )
+    error_message = "The default servers and disks must use the lower-cost sizes."
+  }
+}
+
+run "rejects_bad_schedule_and_disk_settings" {
+  command = plan
+
+  variables {
+    schedule_start      = "every morning"
+    schedule_stop       = "rate(1 hour)"
+    root_volume_size_gb = 20
+  }
+
+  expect_failures = [
+    var.schedule_start,
+    var.schedule_stop,
+    var.root_volume_size_gb,
+  ]
 }
