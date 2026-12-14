@@ -35,7 +35,7 @@ resource "aws_instance" "dc" {
   })
 
   root_block_device {
-    volume_size           = 60
+    volume_size           = var.root_volume_size_gb
     volume_type           = "gp3"
     encrypted             = true
     delete_on_termination = true
@@ -89,7 +89,7 @@ resource "aws_instance" "member" {
   })
 
   root_block_device {
-    volume_size           = 50
+    volume_size           = var.root_volume_size_gb
     volume_type           = "gp3"
     encrypted             = true
     delete_on_termination = true
@@ -111,13 +111,23 @@ resource "aws_instance" "member" {
   }
 }
 
-# Stopping the servers ends their hourly charge. Their disks still cost money.
-resource "aws_ec2_instance_state" "server" {
-  for_each = merge(
+locals {
+  servers = merge(
     { dc = aws_instance.dc.id },
     var.create_member_server ? { member = aws_instance.member[0].id } : {},
     { for name in keys(local.site) : name => aws_instance.web[name].id },
   )
+
+  # Servers the schedule starts and stops. Terraform leaves their power state alone, so a
+  # build never undoes the schedule.
+  scheduled_servers = var.schedule_enabled ? {
+    for name, id in local.servers : name => id if name != "web" || var.schedule_web_server
+  } : {}
+}
+
+# Stopping the servers ends their hourly charge. Their disks still cost money.
+resource "aws_ec2_instance_state" "server" {
+  for_each = { for name, id in local.servers : name => id if !contains(keys(local.scheduled_servers), name) }
 
   instance_id = each.value
   state       = var.power_state

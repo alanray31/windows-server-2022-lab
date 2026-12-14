@@ -301,10 +301,20 @@ Chapter names come from uCertify's
 
 ## Save money and clean up
 
-- **Check:** run `scripts/lab.sh status`.
+- **Check:** run `scripts/lab.sh status`. The `schedule` output shows when the servers start and stop.
+- **Study-hours schedule (on by default):** DC01 and MEMBER01 start at 7 AM on weekdays and stop at 10 PM
+  every night, Boise time. Change `schedule_start`, `schedule_stop` or `schedule_timezone` in
+  `terraform.tfvars`, then run `scripts/lab.sh build`. Start them outside those hours from the EC2 console;
+  the nightly stop still turns them off. WEB01 keeps running so the public site stays up. Set
+  `schedule_web_server = true` to schedule it too (the site is offline while it is stopped), or
+  `schedule_enabled = false` to turn the schedule off.
+- **Lower-cost sizes:** DC01 and MEMBER01 use `t3a.medium`, WEB01 uses `t3a.small`, and each Windows disk is
+  40 GB (`root_volume_size_gb`). A smaller disk takes effect only when a server is rebuilt, because AWS cannot
+  shrink a disk. If WEB01 is slow, set `web_server_instance_type = "t3a.medium"`.
 - **Pause:** after setup finishes, set `power_state = "stopped"`, then run `scripts/lab.sh build` and stop it
   with Ctrl+C when it starts waiting for the site. The site goes offline. Disks and WEB01's fixed IP address
-  still cost money. Start DC01 before MEMBER01.
+  still cost money. Start DC01 before MEMBER01. With the schedule on, `power_state` applies only to the
+  servers the schedule does not control.
 - **Delete the lab:** this permanently erases the domain, and the site's address stops working. It keeps the
   database, so the next build has the same votes and messages at a new address. Save your evidence first. Run this in the same folder you built the lab from, read the list, and type
   `destroy` only if everything on it belongs to this lab:

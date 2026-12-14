@@ -47,3 +47,13 @@ output "power_state" {
   description = "Whether the servers are set to running or stopped."
   value       = var.power_state
 }
+
+output "schedule" {
+  description = "When the scheduled servers start and stop, or null if there is no schedule."
+  value = length(aws_scheduler_schedule.lab) == 0 ? null : {
+    servers  = keys(local.scheduled_servers)
+    start    = aws_scheduler_schedule.lab["start"].schedule_expression
+    stop     = aws_scheduler_schedule.lab["stop"].schedule_expression
+    timezone = var.schedule_timezone
+  }
+}

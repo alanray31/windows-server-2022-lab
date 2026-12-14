@@ -273,7 +273,10 @@ Afterward repeat step 8. Steps 9 to 11 stay done.
 
 ## Pause or remove
 
-- **Pause:** set `power_state = "stopped"` and run `scripts/lab.sh build`. Disks and the fixed IP still cost money.
+- **Schedule:** by default DC01 and MEMBER01 start at 7 AM on weekdays and stop at 10 PM nightly (Boise time).
+  See *Save money and clean up* in the README to change it.
+- **Pause:** set `power_state = "stopped"` and run `scripts/lab.sh build`. With the schedule on, this pauses
+  only WEB01. Disks and the fixed IP still cost money.
 - **Remove:** `scripts/lab.sh destroy` deletes the lab, including WEB01's role and its email permission. It
   keeps the database disk, the SES domain and the certificate. After the next build, repeat steps 8 and 9.3,
   then update the `alerts.be-fierce.com` record (step 10.4), because the new distribution has a new address.

@@ -17,7 +17,22 @@ create_public_site = true # Use false to leave out the PHP site.
 # site_certificate_arn = "arn:aws:acm:us-east-1:856551316572:certificate/..."
 
 # Set this to "stopped" when you are not using the lab. Wait until setup finishes first.
+# With the schedule on, it applies only to servers the schedule does not control.
 power_state = "running"
+
+# Lower-cost sizes. Use t3a.medium for WEB01 if the site is slow.
+domain_controller_instance_type = "t3a.medium"
+member_server_instance_type     = "t3a.medium"
+web_server_instance_type        = "t3a.small"
+root_volume_size_gb             = 40
+
+# Run DC01 and MEMBER01 only during study hours. EventBridge Scheduler cron:
+# minutes hours day-of-month month day-of-week year.
+schedule_enabled    = true
+schedule_timezone   = "America/Boise"
+schedule_start      = "cron(0 7 ? * MON-FRI *)"
+schedule_stop       = "cron(0 22 ? * * *)"
+schedule_web_server = false # true also stops WEB01, which takes the public site offline.
 
 # Leave this out to use Session Manager, which needs no open ports.
 # To use RDP directly, allow only your own public address:
