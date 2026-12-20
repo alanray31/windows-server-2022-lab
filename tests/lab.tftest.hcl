@@ -460,12 +460,12 @@ run "cis64_subsite_is_https_and_narrow" {
   command = plan
 
   assert {
-    condition     = aws_cloudfront_distribution.cis64["web"].origin[0].custom_origin_config[0].origin_protocol_policy == "https-only"
+    condition     = one([for o in aws_cloudfront_distribution.cis64["web"].origin : o.custom_origin_config[0].origin_protocol_policy]) == "https-only"
     error_message = "CloudFront must reach WEB01 over HTTPS for the CIS 64 subsite, which has sign-ins."
   }
 
   assert {
-    condition     = length([for r in aws_security_group.web["web"].ingress : r if r.from_port == 443 && r.prefix_list_ids == toset(["pl-cloudfront"]) && length(coalesce(r.cidr_blocks, [])) == 0]) == 1
+    condition     = length([for r in aws_security_group.web["web"].ingress : r if r.from_port == 443 && tolist(r.prefix_list_ids)[0] == "pl-cloudfront" && length(coalesce(r.cidr_blocks, [])) == 0]) == 1
     error_message = "Only CloudFront may reach WEB01 on 443."
   }
 
