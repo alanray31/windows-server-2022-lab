@@ -32,8 +32,27 @@ resource "aws_route53_record" "cis64_origin" {
   records = [aws_eip.web[each.key].public_ip]
 }
 
-# HTTPS from CloudFront to IIS is an inline rule of aws_security_group.web (web.tf), added only
-# when this subsite is on; inline and separate rules on one group would undo each other.
+# HTTPS from CloudFront to IIS, in its own group: the CloudFront address list counts as about 55
+# rules, and a group holds 60, so it cannot share aws_security_group.web with the port 80 rule.
+resource "aws_security_group" "cis64_https" {
+  for_each = local.cis64
+
+  name        = "${var.name_prefix}-web-cis64-https"
+  description = "CIS 64 subsite. Only CloudFront can connect, on 443."
+  vpc_id      = aws_vpc.lab.id
+
+  ingress {
+    description     = "HTTPS from CloudFront (CIS 64 subsite)"
+    protocol        = "tcp"
+    from_port       = 443
+    to_port         = 443
+    prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront[each.key].id]
+  }
+
+  tags = {
+    Name = "${var.name_prefix}-web-cis64-https-sg"
+  }
+}
 
 # WEB01 may change only the one TXT record Let's Encrypt checks for its certificate, and may
 # send email only as alerts@be-fierce.com (the subsite's setup links).
