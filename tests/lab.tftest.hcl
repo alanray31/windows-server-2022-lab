@@ -131,10 +131,10 @@ run "public_site_is_isolated" {
   }
 
   assert {
-    condition = toset([for r in aws_security_group.web["web"].ingress :
+    condition = [for r in aws_security_group.web["web"].ingress :
       [r.from_port, r.to_port, length(coalesce(r.cidr_blocks, [])), tolist(r.prefix_list_ids)[0], r.self == true]
-    ]) == toset([[80, 80, 0, "pl-cloudfront", false], [443, 443, 0, "pl-cloudfront", false]])
-    error_message = "Only CloudFront may connect to the web server: port 80, and 443 for the CIS 64 subsite."
+    ] == [[80, 80, 0, "pl-cloudfront", false]]
+    error_message = "Only CloudFront may connect to the web server, and only on port 80, in this group (the CloudFront list nearly fills a group)."
   }
 
   assert {
@@ -465,8 +465,10 @@ run "cis64_subsite_is_https_and_narrow" {
   }
 
   assert {
-    condition     = length([for r in aws_security_group.web["web"].ingress : r if r.from_port == 443 && tolist(r.prefix_list_ids)[0] == "pl-cloudfront" && length(coalesce(r.cidr_blocks, [])) == 0]) == 1
-    error_message = "Only CloudFront may reach WEB01 on 443."
+    condition = [for r in aws_security_group.cis64_https["web"].ingress :
+      [r.from_port, r.to_port, length(coalesce(r.cidr_blocks, [])), tolist(r.prefix_list_ids)[0]]
+    ] == [[443, 443, 0, "pl-cloudfront"]]
+    error_message = "Only CloudFront may reach WEB01 on 443, in a separate group."
   }
 
   assert {
@@ -491,7 +493,7 @@ run "cis64_subsite_can_be_left_out" {
   }
 
   assert {
-    condition     = length(aws_cloudfront_distribution.cis64) == 0 && length(aws_iam_role_policy.cis64) == 0 && output.cis64_url == null
+    condition     = length(aws_cloudfront_distribution.cis64) == 0 && length(aws_iam_role_policy.cis64) == 0 && length(aws_security_group.cis64_https) == 0 && output.cis64_url == null
     error_message = "With no name, nothing for the CIS 64 subsite is created."
   }
 }
