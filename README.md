@@ -23,6 +23,18 @@ contains no uCertify lessons, labs, or answers. It does not show that any course
 | Read-only Terraform plan in AWS | v1.0.0 passed on 2026-12-01. Not yet run with the PHP site |
 | Live PHP endpoint | [Open the site](https://d2370yoijdsyc7.cloudfront.net); health check returned `ok` on 2026-12-08 |
 
+## CIS 64 Final subsite (cis64.keytouch.me)
+
+`cis64.tf` adds a signed-in PHP subsite on WEB01 at https://cis64.keytouch.me/cis64/ (code in
+`alanray31/keytouch.me`, folder `cis64/`). It has its own CloudFront distribution and ACM certificate
+and serves only `/cis64/`. Unlike the lab site, CloudFront reaches WEB01 over **HTTPS**
+(`cis64-origin.keytouch.me`, port 443 from CloudFront only), because the subsite has sign-ins. The
+certificate on IIS is from Let's Encrypt, obtained and renewed on WEB01 through a Route 53 DNS check.
+WEB01's role may change only `_acme-challenge.cis64-origin.keytouch.me` (TXT) and send email only as
+alerts@be-fierce.com. Nothing here changes WEB01's startup script, so it never replaces the server.
+The site, MariaDB and certificate are installed afterwards with `cis64/server/deploy-web01.ps1`
+through Run Command. Set `cis64_domain_name = null` to leave all of it out.
+
 ## Design
 
 ```mermaid

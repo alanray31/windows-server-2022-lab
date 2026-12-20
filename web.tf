@@ -73,6 +73,18 @@ resource "aws_security_group" "web" {
     prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront[each.key].id]
   }
 
+  # CIS 64 subsite (cis64.tf): CloudFront reaches IIS over HTTPS.
+  dynamic "ingress" {
+    for_each = var.cis64_domain_name == null ? [] : [1]
+    content {
+      description     = "HTTPS from CloudFront (CIS 64 subsite)"
+      protocol        = "tcp"
+      from_port       = 443
+      to_port         = 443
+      prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront[each.key].id]
+    }
+  }
+
   egress {
     description = "Outbound access for setup, Windows updates and Systems Manager"
     protocol    = "-1"

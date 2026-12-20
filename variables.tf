@@ -228,3 +228,33 @@ variable "schedule_web_server" {
   type        = bool
   default     = false
 }
+
+variable "cis64_domain_name" {
+  description = "Name for the CIS 64 Final subsite on WEB01 (cis64.tf). Set to null to leave it out."
+  type        = string
+  default     = "cis64.keytouch.me"
+}
+
+variable "cis64_origin_name" {
+  description = "Name CloudFront uses to reach WEB01 over HTTPS for the CIS 64 subsite. Must be in cis64_zone_name."
+  type        = string
+  default     = "cis64-origin.keytouch.me"
+}
+
+variable "cis64_zone_name" {
+  description = "Route 53 hosted zone that holds the CIS 64 names."
+  type        = string
+  default     = "keytouch.me"
+}
+
+variable "cis64_mail_domain" {
+  description = "SES identity WEB01 may send the subsite's setup emails from."
+  type        = string
+  default     = "be-fierce.com"
+}
+
+variable "cis64_mail_from" {
+  description = "The only From address WEB01 may use for the subsite's setup emails."
+  type        = string
+  default     = "alerts@be-fierce.com"
+}

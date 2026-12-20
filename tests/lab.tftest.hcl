@@ -18,6 +18,26 @@ mock_provider "aws" {
   mock_data "aws_ssm_parameter" {
     defaults = { value = "ami-0123456789abcdef0" }
   }
+  mock_data "aws_route53_zone" {
+    defaults = { zone_id = "Z0000000000000000TEST", arn = "arn:aws:route53:::hostedzone/Z0000000000000000TEST" }
+  }
+  mock_resource "aws_acm_certificate" {
+    defaults = {
+      arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+      domain_validation_options = [{
+        domain_name           = "cis64.keytouch.me"
+        resource_record_name  = "_abc.cis64.keytouch.me."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_xyz.acm-validations.aws."
+      }]
+    }
+  }
+  mock_resource "aws_acm_certificate_validation" {
+    defaults = { certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000" }
+  }
+  mock_resource "aws_cloudfront_function" {
+    defaults = { arn = "arn:aws:cloudfront::123456789012:function/ucertify-ws22-cis64-paths" }
+  }
   # The schedule checks that its role is a real ARN.
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::123456789012:role/mock-role" }
@@ -111,10 +131,10 @@ run "public_site_is_isolated" {
   }
 
   assert {
-    condition = [for r in aws_security_group.web["web"].ingress :
+    condition = toset([for r in aws_security_group.web["web"].ingress :
       [r.from_port, r.to_port, length(coalesce(r.cidr_blocks, [])), tolist(r.prefix_list_ids)[0], r.self == true]
-    ] == [[80, 80, 0, "pl-cloudfront", false]]
-    error_message = "Only CloudFront may connect to the web server, and only on port 80."
+    ]) == toset([[80, 80, 0, "pl-cloudfront", false], [443, 443, 0, "pl-cloudfront", false]])
+    error_message = "Only CloudFront may connect to the web server: port 80, and 443 for the CIS 64 subsite."
   }
 
   assert {
@@ -434,4 +454,44 @@ run "rejects_bad_schedule_and_disk_settings" {
     var.schedule_stop,
     var.root_volume_size_gb,
   ]
+}
+
+run "cis64_subsite_is_https_and_narrow" {
+  command = plan
+
+  assert {
+    condition     = aws_cloudfront_distribution.cis64["web"].origin[0].custom_origin_config[0].origin_protocol_policy == "https-only"
+    error_message = "CloudFront must reach WEB01 over HTTPS for the CIS 64 subsite, which has sign-ins."
+  }
+
+  assert {
+    condition     = length([for r in aws_security_group.web["web"].ingress : r if r.from_port == 443 && r.prefix_list_ids == toset(["pl-cloudfront"]) && length(coalesce(r.cidr_blocks, [])) == 0]) == 1
+    error_message = "Only CloudFront may reach WEB01 on 443."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.cis64["web"].policy).Statement[0].Condition["ForAllValues:StringEquals"]["route53:ChangeResourceRecordSetsNormalizedRecordNames"] == ["_acme-challenge.cis64-origin.keytouch.me"]
+      && jsondecode(aws_iam_role_policy.cis64["web"].policy).Statement[3].Condition.StringEquals["ses:FromAddress"] == "alerts@be-fierce.com"
+    )
+    error_message = "WEB01 may change only its certificate's TXT record and send only as alerts@be-fierce.com."
+  }
+
+  assert {
+    condition     = output.cis64_url == "https://cis64.keytouch.me/cis64/"
+    error_message = "The subsite address is cis64.keytouch.me/cis64/."
+  }
+}
+
+run "cis64_subsite_can_be_left_out" {
+  command = plan
+
+  variables {
+    cis64_domain_name = null
+  }
+
+  assert {
+    condition     = length(aws_cloudfront_distribution.cis64) == 0 && length(aws_iam_role_policy.cis64) == 0 && output.cis64_url == null
+    error_message = "With no name, nothing for the CIS 64 subsite is created."
+  }
 }
